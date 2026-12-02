@@ -25,8 +25,8 @@ dependencies = [
 [project.optional-dependencies]
 # stand-alone web app (solara run webapp/solara_app.py); solara-assets must match the solara version
 web = ["solara==1.58.2", "solara-assets==1.58.2"]
-# readers of more formats (rosettasciio extras: tifffile, imageio, mrcz, blosc ...)
-formats = ["rosettasciio[all]", "hyperspy"]
+# readers of more formats (all rosettasciio extras except zspy, whose zarr<3 conflicts with abTEM's zarr 3)
+formats = ["rosettasciio[app5,arina,blockfile,eds-stream,hdf5,image,mrcz,scalebar-export,speed,tiff,usid]", "hyperspy"]
 # NOMAD plugin (dashboard + action + ELN schema); nomad-lab itself comes with the NOMAD installation
 nomad = ["solara==1.58.2", "solara-assets==1.58.2", "httpx", "websockets", "nomad-measurements", "paramiko"]
 # .eln files and acquisition folders on other computers (SSH / SFTP)
