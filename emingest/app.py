@@ -281,7 +281,8 @@ class App:
                 "×".join(str(x) for x in f.get("shape") or []), f"<small>{html.escape(str(f.get('note') or ''))}"
                                                                  f"</small>")) + "</tr>")
         tot = sum(f["size"] for f in fl)
-        conv = sum(1 for f in fl if f["ready"] and cv.convertible(f["name"]) and not formats.is_sidecar(f["name"]))
+        conv = sum(1 for f in fl if f["ready"] and cv.convertible(f.get("path") or f["name"])
+                   and not formats.is_sidecar(f["name"]))
         self.w_table.value = (f"<div style='max-height:340px;overflow:auto'><table style='border-collapse:collapse;"
                               f"font-size:13px'><tr>{th}</tr>{''.join(rows)}</table></div><small>{len(fl)} file(s), "
                               f"{_mb(tot)}; {conv} can be converted to NXem</small>")
