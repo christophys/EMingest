@@ -204,8 +204,10 @@ class ProjectPicker:
     def connected(self):
         return bool(self.url and self.token)
 
-    def connect(self, url, token):
+    def connect(self, url, token, public_url=None):
+        """``public_url``: API URL for links shown to users, if ``url`` is an internal address."""
         self.url, self.token = url, token
+        self.public_url = public_url
         self.box.layout.display = "flex"
         return self.refresh()
 
@@ -272,4 +274,4 @@ class ProjectPicker:
         paths = put_files(self.url, self.token, files, uid, self.w_folder.value.strip(), progress=progress,
                           tmp_dir=tmp_dir)
         return {"upload_id": uid, "folder": self.w_folder.value.strip().strip("/"), "paths": paths, "url": self.url,
-                "gui_url": gui_url(self.url, uid)}
+                "gui_url": gui_url(getattr(self, "public_url", None) or self.url, uid)}

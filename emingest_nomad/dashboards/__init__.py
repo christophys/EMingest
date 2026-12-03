@@ -7,7 +7,10 @@ Served at ``{api_base_path}/dashboards/emingest/``.  The user's NOMAD login is p
 Environment variables of the NOMAD app process:
 
 * ``EMINGEST_DASHBOARD_URL`` -- serve the app elsewhere and only link it from NOMAD (``external_url``)
-* ``EMINGEST_NOMAD_API``     -- API URL the app uses for NOMAD (default: this NOMAD)
+* ``EMINGEST_NOMAD_API``     -- API URL the app uses for NOMAD (default: this NOMAD, see below)
+* ``EMINGEST_INTERNAL_API``  -- address of the NOMAD app inside its container, tried first (default
+  ``http://localhost:8000/<base>/api/v1``): uploads do not pass proxies in front of the server and their size
+  limits; links shown to users use the address of the browser
 * ``EMINGEST_ELABFTW_URL``   -- elabFTW server preselected in the import tab
 """
 import os

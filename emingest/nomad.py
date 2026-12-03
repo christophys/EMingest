@@ -37,6 +37,7 @@ class NomadClient:
         url = str(url or "production").strip()
         self.url = NOMAD_URLS.get(url, url).rstrip("/")
         self.token = str(token or "").strip()
+        self.public_url = None        # API URL for links shown to users, if ``url`` is an internal address
         self.opener = opener or urllib.request.urlopen
         self.timeout = timeout
 
@@ -238,4 +239,4 @@ class NomadClient:
     def gui_url(self, upload_id):
         if not upload_id:
             return None
-        return self.url.replace("/api/v1", "/gui/user/uploads/upload/id/" + upload_id)
+        return (self.public_url or self.url).replace("/api/v1", "/gui/user/uploads/upload/id/" + upload_id)

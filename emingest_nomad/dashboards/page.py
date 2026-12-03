@@ -30,16 +30,31 @@ def _h(headers, key):
     return (v[0] if isinstance(v, (list, tuple)) and v else v) or ""
 
 
+def public_api_url(headers, root_path):
+    """The API URL of this NOMAD as the browser sees it (for links), from the request headers."""
+    base = (root_path or "").split("/dashboards/")[0].rstrip("/")
+    host = _h(headers, "x-forwarded-host") or _h(headers, "host")
+    proto = _h(headers, "x-forwarded-proto") or "http"
+    if not host:
+        return None
+    return f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}{base}/api/v1"
+
+
 def api_candidates(headers, root_path):
+    """API URLs to try, in this order: ``EMINGEST_NOMAD_API``; the NOMAD app inside its container
+    (``EMINGEST_INTERNAL_API``, default ``http://localhost:8000<base>/api/v1``) - transfers then do not pass
+    proxies in front of the server, with their limits on the request size; the public URL; the configuration."""
     out = []
     env = os.environ.get("EMINGEST_NOMAD_API")
     if env:
         out.append(env.rstrip("/"))
     base = (root_path or "").split("/dashboards/")[0].rstrip("/")
-    host = _h(headers, "x-forwarded-host") or _h(headers, "host")
-    proto = _h(headers, "x-forwarded-proto") or "http"
-    if host:
-        out.append(f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}{base}/api/v1")
+    internal = os.environ.get("EMINGEST_INTERNAL_API", f"http://localhost:8000{base}/api/v1")
+    if internal:
+        out.append(internal.rstrip("/"))
+    public = public_api_url(headers, root_path)
+    if public:
+        out.append(public)
     try:
         from nomad.config import config
         out.append(config.api_url(ssl=False, api_host="localhost").rstrip("/") + "/v1")
@@ -49,7 +64,7 @@ def api_candidates(headers, root_path):
     return list(dict.fromkeys(out))
 
 
-def connect(app, token, candidates):
+def connect(app, token, candidates, public_url=None):
     if not token:
         app.w_banner.value = ("<small>Not signed in to NOMAD: open the dashboard from the NOMAD GUI, or give an API "
                               "token below.</small>")
@@ -64,7 +79,7 @@ def connect(app, token, candidates):
         app.w_nm_url.value = "custom"
         app.w_nm_custom.value = url
         app.w_nm_token.value = token
-        if app.connect():
+        if app.connect(public_url=public_url):
             app.conn_box.layout.display = "none"      # the login of the NOMAD GUI is used
             return True
     app.w_banner.value = f"<small style='color:#b26a00'>NOMAD API not reachable from the app: {err}</small>"
@@ -73,7 +88,7 @@ def connect(app, token, candidates):
 
 def make_app(cookies=None, headers=None, root_path=None, work_dir=None):
     app = App(work_dir=work_dir, server_mode=True, in_nomad=True)
-    connect(app, nomad_token(cookies), api_candidates(headers, root_path))
+    connect(app, nomad_token(cookies), api_candidates(headers, root_path), public_api_url(headers, root_path))
     return app
 
 

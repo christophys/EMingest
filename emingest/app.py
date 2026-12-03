@@ -974,12 +974,14 @@ class App:
             ui.children = ui.children[:-3] + (W.HBox([lab(""), self.w_push, b_local]),) + ui.children[-2:]
         return ui
 
-    def connect(self, url=None, token=None):
+    def connect(self, url=None, token=None, public_url=None):
+        """``public_url``: API URL for links shown to users (``url`` may be an address inside the server)."""
         if url is None:
             url = self.w_nm_custom.value.strip() if self.w_nm_url.value == "custom" else self.w_nm_url.value
         token = self.w_nm_token.value if token is None else token
         try:
             c = NomadClient(url, token, timeout=30)
+            c.public_url = public_url
             me = c.me()
         except NomadError as e:
             self.w_banner.value = _ok(f"not connected: {e}", False)
@@ -987,13 +989,14 @@ class App:
         self.client = c
         name = me.get("name") or me.get("username") or me.get("user_id", "")
         self.w_banner.value = ""                     # no line above the title once signed in
-        self.w_conn_status.value = f"<small>connected to {html.escape(c.url)} as {html.escape(str(name))}</small>"
+        shown = public_url or c.url
+        self.w_conn_status.value = f"<small>connected to {html.escape(shown)} as {html.escape(str(name))}</small>"
         rows = self._user_rows
         if len(rows) == 1 and not any(w.value for w in rows[0]["w"].values()) and name:
             rows[0]["w"]["name"].value = str(name)
             if me.get("affiliation"):
                 rows[0]["w"]["affiliation"].value = str(me["affiliation"])
-        self.project.connect(c.url, c.token)
+        self.project.connect(c.url, c.token, public_url)
         return True
 
     def _list_uploads(self):

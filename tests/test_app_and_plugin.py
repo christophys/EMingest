@@ -139,6 +139,25 @@ def test_dashboard_page_session(mock, tmp_path, monkeypatch):
     assert "Not signed in" in b.w_banner.value
 
 
+def test_dashboard_internal_api_and_public_links(mock, tmp_path, monkeypatch):
+    """Transfers go to the app inside the server (no proxy limits), links use the address of the browser."""
+    pytest.importorskip("solara")
+    pytest.importorskip("nomad.config")
+    from emingest_nomad.dashboards.page import api_candidates, make_app
+    headers = {"host": ["oasis.example.org"], "x-forwarded-proto": ["https"]}
+    monkeypatch.delenv("EMINGEST_NOMAD_API", raising=False)
+    c = api_candidates(headers, "/backend/dashboards/emingest")
+    assert c[:2] == ["http://localhost:8000/backend/api/v1", "https://oasis.example.org/backend/api/v1"]
+    mock.extra[("GET", "users/me")] = lambda q, b: (200, {"user_id": "u1", "name": "Ada Lovelace"})
+    monkeypatch.setenv("EMINGEST_INTERNAL_API", mock.url)          # the mock plays the app inside the server
+    a = make_app({"Authorization": "Bearer " + TOKEN}, headers, "/backend/dashboards/emingest",
+                 work_dir=str(tmp_path / "w"))
+    assert a.client.url == mock.url.rstrip("/")
+    assert "oasis.example.org/backend/api/v1" in a.w_conn_status.value and "127.0.0.1" not in a.w_conn_status.value
+    assert a.client.gui_url("U1") == "https://oasis.example.org/backend/gui/user/uploads/upload/id/U1"
+    assert a.project.public_url == "https://oasis.example.org/backend/api/v1"
+
+
 def test_dashboard_server_mounted():
     pytest.importorskip("fastapi")
     pytest.importorskip("solara")
