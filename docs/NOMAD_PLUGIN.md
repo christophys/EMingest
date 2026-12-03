@@ -40,7 +40,10 @@ New GUI → *Dashboards* → *TEM data upload* (or `http://localhost:8000/nomad-
    shown; the kind can be changed for selected files. *metadata from the files* puts the high tension,
    microscope and acquisition time found in the files into empty fields of tab 2.
 2. **Metadata:** `*` required, `°` recommended by NXem; the line at the top lists what is missing. Two rich-text
-   editors: description of the experiment, history and preparation of the sample. *Reuse metadata* fills the form
+   editors: description of the experiment, history and preparation of the sample. *Templates* save the metadata
+   for later data sets (per NOMAD user, or for all users; stored in `EMINGEST_TEMPLATE_DIR`, by default
+   `.volumes/fs/emingest/metadata-templates` next to the NOMAD files), and download / load it as a file.
+   *Reuse metadata* fills the form
    from an `*.eln_data.yaml` or `*.archive.yaml` of an earlier data set (add it in tab 1).
 3. **elabFTW:** paste the address of the experiment or resource as shown in the browser
    (`…/experiments.php?mode=view&id=42`, `…/database.php?mode=view&id=7`) or the server address plus type and ID,

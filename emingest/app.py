@@ -25,6 +25,8 @@ import threading
 import time
 import traceback
 
+import base64
+
 import ipywidgets as W
 import yaml
 
@@ -32,6 +34,7 @@ from . import __version__, formats, richtext
 from . import convert as cv
 from . import elabftw as elab
 from . import eln as elnm
+from . import meta_templates as mtpl
 from . import metadata as md
 from .nomad import NomadClient, NomadError
 from .nomad_project import NEW, ProjectError, ProjectPicker, create_project, upload_button
@@ -79,6 +82,7 @@ class App:
         self.elab_result = None
         self.elab_client = None
         self.last_instance = None
+        self._me = {}                         # NOMAD user (users/me) once connected
         self._elab_url = elab_url or os.environ.get("EMINGEST_ELABFTW_URL", "")
         self._build(nomad_url, token)
 
@@ -397,8 +401,171 @@ class App:
         self.w_components = W.HTML()
         sample.children = tuple(sample.children) + (self.w_components,)
         return W.VBox([legend, self.w_check, W.HBox([W.HTML("Reuse metadata:", layout=_L(width="120px")),
-                                                     self.w_meta_src, self.w_meta_overwrite, b_load])]
+                                                     self.w_meta_src, self.w_meta_overwrite, b_load]),
+                       self._templates_box()]
                       + rich[:2] + [exp, proj, tags, users, sample] + rich[2:] + [instr])
+
+    # ------------------------------------------------------------------ tab 2: metadata templates
+    def _templates_box(self):
+        """Save the metadata of the form as a template (on the server, per user or for all users), load and
+        delete templates; download the metadata as a file and load such a file (or an eln_data.yaml / ELN
+        archive) from disk."""
+        lab = lambda t: W.HTML(t, layout=_L(width="120px"))  # noqa: E731
+        self.w_tpl_sel = W.Dropdown(options=[("(no saved templates)", "")], layout=_L(width="420px"))
+        b_tload = W.Button(description="load", icon="folder-open", layout=_L(width="80px"),
+                           tooltip="fill the form from the template (see 'overwrite filled fields')")
+        b_tdel = W.Button(description="delete", icon="trash", layout=_L(width="90px"))
+        self.w_tpl_name = W.Text(placeholder="name of the template, e.g. 'JEM-ARM200F, STO samples'",
+                                 layout=_L(width="420px"))
+        self.w_tpl_shared = W.Checkbox(value=False, description="for all users", indent=False,
+                                       layout=_L(width="auto"),
+                                       tooltip="visible to all users of this NOMAD (e.g. instrument settings)")
+        b_tsave = W.Button(description="save", icon="save", layout=_L(width="80px"),
+                           tooltip="save the metadata of this form (without the eLabFTW link of the data set)")
+        b_tdl = W.Button(description="download", icon="download", layout=_L(width="110px"),
+                         tooltip="the metadata of this form as a file (.yaml), to load again later")
+        self.w_tpl_link = W.HTML()
+        self.w_tpl_status = W.HTML()
+        b_tload.on_click(lambda _: self._template_load())
+        b_tdel.on_click(lambda _: self._template_delete())
+        b_tsave.on_click(lambda _: self._template_save())
+        b_tdl.on_click(lambda _: self._template_download())
+        if self.server_mode:
+            self.w_tpl_up = upload_button(accept=".yaml,.yml,.json", multiple=False, label="Load from disk",
+                                          width="220px")
+            if self.w_tpl_up is not None:
+                self.w_tpl_up.observe(lambda ch: ch["new"] and threading.Thread(
+                    target=self._template_upload_vuetify, daemon=True).start(), names="file_info")
+        else:
+            self.w_tpl_up = None
+        if self.w_tpl_up is None:
+            self.w_tpl_up = W.FileUpload(accept=".yaml,.yml,.json", multiple=False, description="Load from disk",
+                                         layout=_L(width="160px"))
+            self.w_tpl_up.observe(lambda ch: self._template_upload_ipy(ch["new"]), names="value")
+        self._refresh_templates()
+        return W.VBox([
+            W.HBox([lab("Templates:"), self.w_tpl_sel, b_tload, b_tdel]),
+            W.HBox([lab(""), self.w_tpl_name, self.w_tpl_shared, b_tsave]),
+            W.HBox([lab("File:"), b_tdl, self.w_tpl_link, W.Box([self.w_tpl_up], layout=_L(margin="0 0 0 8px"))]),
+            W.HBox([lab(""), self.w_tpl_status])])
+
+    def _tpl_user(self):
+        """(user id, user name) for the templates; None if signed-in user is required but missing."""
+        if self._me.get("user_id"):
+            return str(self._me["user_id"]), str(self._me.get("name") or self._me.get("username") or "")
+        if self.in_nomad:
+            return None
+        return "local", ""
+
+    def _tpl_msg(self, msg, ok=True):
+        self.w_tpl_status.value = _ok(msg, ok)
+        self.log(msg)
+
+    def _refresh_templates(self, select=None):
+        u = self._tpl_user()
+        items = mtpl.listing(u[0]) if u else []
+        self._templates = {t["path"]: t for t in items}
+        opts = [((("👥 " if t["shared"] else "") + t["name"] + (f"  ({t['saved'][:10]}" + (
+            f", {t['saved_by']})" if t["shared"] and t["saved_by"] else ")") if t["saved"] else "")), t["path"])
+                for t in items]
+        self.w_tpl_sel.options = opts or [("(no saved templates)" if u else "(sign in to NOMAD for templates)",
+                                           "")]
+        if select and select in self._templates:
+            self.w_tpl_sel.value = select
+
+    def _apply_template_meta(self, new, what):
+        self.set_meta(md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
+        self._tpl_msg(f"metadata taken from {what}" + ("" if self.w_meta_overwrite.value else
+                                                       " (filled fields kept)"))
+
+    def _template_load(self):
+        path = self.w_tpl_sel.value
+        if not path:
+            self._tpl_msg("choose a template", False)
+            return
+        try:
+            new, head = mtpl.load(path)
+        except Exception as e:  # noqa: BLE001
+            self._tpl_msg(f"cannot read the template: {e}", False)
+            return
+        self._apply_template_meta(new, f"template '{head.get('name') or os.path.basename(path)}'")
+
+    def _template_save(self):
+        u = self._tpl_user()
+        if not u:
+            self._tpl_msg("sign in to NOMAD to save templates", False)
+            return
+        name = self.w_tpl_name.value.strip()
+        if not name:
+            self._tpl_msg("give the template a name", False)
+            return
+        try:
+            path = mtpl.save(self.get_meta(), name, u[0], u[1], shared=self.w_tpl_shared.value)
+        except Exception as e:  # noqa: BLE001
+            self._tpl_msg(f"cannot save the template: {e}", False)
+            return
+        self._refresh_templates(select=path)
+        self._tpl_msg(f"template '{name}' saved" + (" for all users" if self.w_tpl_shared.value else ""))
+
+    def _template_delete(self):
+        path = self.w_tpl_sel.value
+        u = self._tpl_user()
+        if not path or not u:
+            self._tpl_msg("choose a template", False)
+            return
+        name = (self._templates.get(path) or {}).get("name", "")
+        try:
+            mtpl.delete(path, u[0])
+        except Exception as e:  # noqa: BLE001
+            self._tpl_msg(f"cannot delete the template: {e}", False)
+            return
+        self._refresh_templates()
+        self._tpl_msg(f"template '{name}' deleted")
+
+    def _template_download(self):
+        u = self._tpl_user() or ("", "")
+        name = self.w_tpl_name.value.strip() or (self.w_tpl_sel.label or "").split("  (")[0].lstrip("👥 ").strip()
+        if not name or name.startswith("("):
+            name = "metadata " + time.strftime("%Y-%m-%d")
+        text = mtpl.dump(self.get_meta(), name, u[1], u[0] if u[0] != "local" else "")
+        fn = mtpl.slug(name) + ".emingest-metadata.yaml"
+        b64 = base64.b64encode(text.encode("utf-8")).decode()
+        self.w_tpl_link.value = (f"<a download='{html.escape(fn)}' href='data:application/x-yaml;base64,{b64}' "
+                                 f"style='margin-left:8px'>💾 save {html.escape(fn)}</a>")
+        self._tpl_msg("click the link to save the file")
+
+    def _template_from_bytes(self, data, fname):
+        try:
+            new, head = mtpl.parse(data)
+        except Exception as e:  # noqa: BLE001
+            self._tpl_msg(f"cannot read {fname}: {e}", False)
+            return
+        self._apply_template_meta(new, f"{fname}" + (f" ('{head['name']}')" if head.get("name") and
+                                                     head["name"] not in ("eln_data.yaml", "ELN archive") else ""))
+        if head.get("name") and not self.w_tpl_name.value.strip() and head["name"] not in ("eln_data.yaml",
+                                                                                          "ELN archive"):
+            self.w_tpl_name.value = head["name"]
+
+    def _template_upload_vuetify(self):
+        try:
+            files = self.w_tpl_up.get_files(timeout=60)
+            for f in files[:1]:
+                self._template_from_bytes(f["file_obj"].read(), os.path.basename(f["name"]))
+        except Exception as e:  # noqa: BLE001
+            self._tpl_msg(f"cannot load the file: {e}", False)
+        finally:
+            try:
+                self.w_tpl_up.clear()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _template_upload_ipy(self, value):
+        items = list(value.values()) if isinstance(value, dict) else list(value or [])
+        for it in items[:1]:
+            content = it.get("content") if isinstance(it, dict) else getattr(it, "content", b"")
+            name = (it.get("name") or (it.get("metadata") or {}).get("name") if isinstance(it, dict)
+                    else getattr(it, "name", "file"))
+            self._template_from_bytes(bytes(content), name or "file")
 
     def _add_user_row(self, u):
         ws = {k: W.Text(value=str(u.get(k) or ""), placeholder=lbl, layout=_L(width=wd))
@@ -987,6 +1154,7 @@ class App:
             self.w_banner.value = _ok(f"not connected: {e}", False)
             return False
         self.client = c
+        self._me = dict(me or {})
         name = me.get("name") or me.get("username") or me.get("user_id", "")
         self.w_banner.value = ""                     # no line above the title once signed in
         shown = public_url or c.url
@@ -997,6 +1165,8 @@ class App:
             if me.get("affiliation"):
                 rows[0]["w"]["affiliation"].value = str(me["affiliation"])
         self.project.connect(c.url, c.token, public_url)
+        if hasattr(self, "w_tpl_sel"):
+            self._refresh_templates()
         return True
 
     def _list_uploads(self):

@@ -50,6 +50,13 @@ stand-alone web app.
 * Experiment, project, tags, **users** (name, affiliation, e-mail, **ORCID**, role), sample, instrument (vendor,
   model, type, high tension, electron source, mode, detectors).
 * *Reuse metadata* fills the form from an earlier data set (`*.eln_data.yaml` or `*.archive.yaml`).
+* *Templates* keep the metadata of the form for later data sets: *save* stores it under a name, for your NOMAD
+  account or — *for all users* — for everyone on this NOMAD (e.g. the settings of an instrument); *load* fills
+  the form (empty fields, or all with *overwrite filled fields*); *delete* removes your templates. *download*
+  saves the metadata as a `.emingest-metadata.yaml` file on your computer, *Load from disk* reads such a file
+  (or an `eln_data.yaml` / ELN archive). The eLabFTW link of a data set is not kept in templates.
+
+![Tab 2: metadata templates](docs/screenshots/02_templates.png)
 
 ![Tab 2: sample and its history](docs/screenshots/02_sample.png)
 
