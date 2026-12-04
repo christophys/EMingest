@@ -5,19 +5,23 @@
 Tabs
 ----
 1. **Files**      add any number of files (from your computer: chunked transfer with progress; in Jupyter also from
-                  local folders); format and kind (image, diffraction, spectrum, focal / tilt series, 4D-STEM,
-                  spectrum image ...) are detected and can be changed
-2. **Metadata**   the fields of NXem / pynxtools (required ``*``, recommended ``°``), users with ORCID, rich-text
+                  local folders; files already in the chosen NOMAD project from its file tree, where folders are
+                  chosen and created and files dropped into them); format and kind (image, diffraction, spectrum,
+                  focal / tilt series, 4D-STEM, spectrum image ...) are detected and can be changed
+2. **Metadata**   the fields of NXem / pynxtools (required ``*``, recommended ``°``), users with ORCID (linked to
+                  their NOMAD accounts: the authors of the entries), rich-text
                   description of the experiment and of the sample's history
 3. **elabFTW**    import an experiment or a resource (item) of elabFTW: metadata, main text, linked sample,
                   attachments
 4. **NOMAD**      upload the files with ELN entry and ``eln_data.yaml`` into a new or an existing upload (folder);
-                  NXem conversion by the NOMAD action (on a worker) or here before uploading
+                  NXem conversion by the NOMAD action (on a worker) or here before uploading; NXem files in the
+                  folder, the original data (optional) in its subfolder ``original_data``
 """
 from __future__ import annotations
 
 import html
 import os
+import posixpath
 import re
 import shutil
 import tempfile
@@ -38,8 +42,10 @@ from . import meta_templates as mtpl
 from . import metadata as md
 from .nomad import NomadClient, NomadError
 from .nomad_project import NEW, ProjectError, ProjectPicker, create_project, upload_button
+from .nomad_tree import UploadTree
 
 ACTION_ID = "emingest_nomad.actions:emingest_nxem_conversion"
+ORIGINALS = "original_data"
 MARK = {md.REQUIRED: "<span style='color:#c62828' title='required by NXem'>*</span>",
         md.RECOMMENDED: "<span style='color:#ef6c00' title='recommended by NXem'>°</span>",
         md.OPTIONAL: "<span style='color:#bbb'>&nbsp;</span>"}
@@ -128,6 +134,22 @@ class App:
                                           layout=_L(width="140px"))
             rows.append(W.HBox([W.HTML("<b>Local file / folder:</b>", layout=_L(width="160px")), self.w_path,
                                 self.w_recursive, b]))
+        # files already in the chosen NOMAD project: file tree, folder of the data set, drop zone
+        self.w_drop = None
+        if self.server_mode:
+            self.w_drop = upload_button(label="Drop files here (or click): uploaded into the chosen folder",
+                                        width="540px", drop=True)
+            if self.w_drop is not None:
+                self.w_drop.observe(lambda ch: ch["new"] and threading.Thread(
+                    target=self._drop_job, args=(list(ch["new"]),), daemon=True).start(), names="file_info")
+        self.tree = UploadTree(on_add=lambda paths: threading.Thread(target=self.add_nomad_files, args=(paths,),
+                                                                      daemon=True).start(),
+                               on_folder=self._tree_folder, drop=self.w_drop)
+        self.w_tree_box = W.VBox([W.HTML("<b>Already in NOMAD</b> <small>(files of the chosen project: select "
+                                         "them to process them without uploading them again)</small>"),
+                                  self.tree.box], layout=_L(display="none", margin="6px 0 0 0"))
+        rows.append(self.w_tree_box)
+        self.project.on_change = lambda _uid: threading.Thread(target=self._project_changed, daemon=True).start()
         exts = ", ".join(formats.supported_extensions())
         rows.append(W.HTML(f"<small>Any number of files, of any size (transferred in chunks). Other files (notes, "
                            f"PDFs …) are uploaded as they are.</small><details style='font-size:12px;color:#666'>"
@@ -183,6 +205,135 @@ class App:
             return
         self.w_up_progress.value = _ok(f"✔ {len(added)} file(s), {_mb(total)} in {time.time() - t0:.0f} s")
 
+    # ------------------------------------------------------------------ files already in NOMAD
+    def _project_changed(self):
+        """Show the file tree of the chosen project (empty for a new one)."""
+        if not self.client:
+            return
+        self.w_tree_box.layout.display = "flex"
+        uid = self.project.selected()
+        self.tree.load(self.client, uid)
+
+    def _tree_folder(self, folder):
+        orig = (self.w_orig_name.value.strip().strip("/") or ORIGINALS) if hasattr(self, "w_orig_name") else ORIGINALS
+        if folder and posixpath.basename(folder) == orig:       # the originals of a data set: its folder is above
+            self.tree.set_folder(posixpath.dirname(folder))
+            return
+        if hasattr(self, "w_folder") and self.w_folder.value.strip().strip("/") != folder:
+            self.w_folder.value = folder
+
+    def _project_ids(self):
+        return {p["upload_id"] for p in self.project.projects}
+
+    def _nomad_local(self, upload_id, path, progress=None):
+        """Local path of a raw file of the upload: the file itself if this dashboard runs inside NOMAD (read only),
+        else a download into the session folder."""
+        if upload_id not in self._project_ids():
+            raise ValueError(f"{upload_id} is not one of your projects")
+        try:
+            from nomad.files import UploadFiles
+            uf = UploadFiles.get(upload_id)
+            if uf is not None:
+                op = uf.raw_file_object(path).os_path
+                if isinstance(op, str) and os.path.isfile(op):
+                    return op
+        except Exception:  # noqa: BLE001
+            pass
+        dest = os.path.join(self.files_dir, "_nomad", upload_id, *path.split("/"))
+        if not os.path.isfile(dest):
+            self.client.download_to(upload_id, path, dest, progress=progress)
+        return dest
+
+    def add_nomad_files(self, paths):
+        """Files of the chosen NOMAD project as files of the data set (not uploaded again)."""
+        uid = self.project.selected()
+        if not uid:
+            self.tree.w_info.value = _ok("choose a project with files", False)
+            return 0
+        have = {f.get("nomad_path") for f in self.files.values() if f.get("nomad_upload") == uid}
+        n = 0
+        for k, p in enumerate(paths):
+            if p in have:
+                continue
+            try:
+                def prog(d, t, p=p, k=k):
+                    self.w_up_progress.value = (f"<span style='color:#1565c0'>⬇ {html.escape(p)} ({k + 1} of "
+                                                f"{len(paths)}): {100 * d / max(t, 1):.0f} %</span>")
+                local = self._nomad_local(uid, p, progress=prog)
+            except (NomadError, ValueError, OSError) as e:
+                self.w_up_progress.value = _ok(f"{p}: {e}", False)
+                continue
+            self._add_file(local, "NOMAD", name=self._unique(posixpath.basename(p)),
+                           extra={"nomad_path": p, "nomad_upload": uid})
+            n += 1
+        self.w_up_progress.value = _ok(f"✔ {n} file(s) of the project added (they stay where they are in NOMAD)")
+        if self.tree.folder == "" and paths and not self.w_folder.value.strip():
+            d = posixpath.dirname(paths[0])
+            if posixpath.basename(d) == (self.w_orig_name.value.strip() or "original_data"):
+                d = posixpath.dirname(d)
+            if d:
+                self.tree.set_folder(d)
+        return n
+
+    def _upload_target(self, folder=None):
+        folder = (self.tree.folder if folder is None else folder) or self._names(self.get_meta())[1]
+        sub = self.w_orig_name.value.strip().strip("/") if self.w_orig.value else ""
+        return "/".join(x for x in (folder, sub) if x), folder
+
+    def _drop_job(self, info):
+        """Files dropped on the tree: transferred, uploaded into the chosen folder (its originals subfolder) and
+        added to the data set as files in NOMAD."""
+        if not self.client:
+            self.w_up_progress.value = _ok("connect to NOMAD first (tab 4)", False)
+            return
+        try:
+            target, folder = self._upload_target()
+        except ValueError as e:
+            self.w_up_progress.value = _ok(str(e), False)
+            return
+        files = self.w_drop.get_files(timeout=300)
+        items, t0 = [], time.time()
+        try:
+            for k, f in enumerate(files):
+                name = os.path.basename(f["name"]) or f"upload_{k}"
+                path = os.path.join(self.files_dir, "_drop", f"{int(t0)}", name)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                size, got = int(f["size"]), 0
+                with open(path, "wb") as fo:
+                    while got < size:
+                        b = f["file_obj"].read(min(8 << 20, size - got))
+                        if not b:
+                            break
+                        fo.write(b)
+                        got += len(b)
+                        self.w_up_progress.value = (f"<span style='color:#1565c0'>⬆ {html.escape(name)}: "
+                                                    f"{100 * got / max(size, 1):.0f} % ({_mb(got)})</span>")
+                if got != size:
+                    raise IOError(f"transfer of {name} incomplete ({got} of {size} bytes)")
+                items.append((path, name))
+            uid = self.project.w_sel.value
+            if uid == NEW:
+                uid = create_project(self.client.url, self.client.token, self.project.w_name.value.strip()
+                                     or folder.split("/")[-1])
+                self.project.refresh(select=uid)
+            self.w_up_progress.value = f"<span style='color:#1565c0'>⬆ into NOMAD: {html.escape(target)} …</span>"
+            self.client.upload(items, upload_id=uid, folder=target, tmp_dir=self.work_dir)
+            self.client.wait_processed(uid, timeout=1800)
+        except (NomadError, ProjectError, OSError, ValueError) as e:
+            self.w_up_progress.value = _ok(f"upload failed: {e}", False)
+            return
+        self.tree.load(self.client, uid)
+        self.tree.set_folder(folder)
+        for path, name in items:
+            self._add_file(path, "NOMAD", name=self._unique(name),
+                           extra={"nomad_path": f"{target}/{name}" if target else name, "nomad_upload": uid})
+        try:
+            self.w_drop.clear()                 # ready for the next files
+        except Exception:  # noqa: BLE001
+            pass
+        self.w_up_progress.value = _ok(f"✔ {len(items)} file(s) uploaded into {target or 'the project'} and added "
+                                       f"to the data set ({time.time() - t0:.0f} s)")
+
     def _unique(self, name):
         base, ext = os.path.splitext(name)
         if name.lower().endswith(".mrc.mdoc"):
@@ -217,14 +368,14 @@ class App:
         self.log(f"added {len(paths)} file(s)")
         return len(paths)
 
-    def _add_file(self, path, source, copy=False, inspect_now=False, name=None):
+    def _add_file(self, path, source, copy=False, inspect_now=False, name=None, extra=None):
         name = name or os.path.basename(path)
         with self.lock:
             if name in self.files and self.files[name]["path"] != path:
                 name = self._unique(name)
             self.files[name] = {"name": name, "path": path, "size": os.path.getsize(path), "source": source,
                                 "kind": "", "format": "…", "readers": [], "shape": [], "note": "inspecting …",
-                                "ready": False, "kind_user": ""}
+                                "ready": False, "kind_user": "", **(extra or {})}
         self._render_table()
         if inspect_now:
             self._inspect(name)
@@ -280,8 +431,10 @@ class App:
             else:
                 kind = html.escape(kind) if f["ready"] else "…"
             rd = ", ".join(f.get("readers") or []) or ("<span style='color:#999'>as is</span>" if f["ready"] else "")
+            nm = html.escape(f["name"]) + (f"<br><small style='color:#2e7d32'>in NOMAD: "
+                                           f"{html.escape(f['nomad_path'])}</small>" if f.get("nomad_path") else "")
             rows.append("<tr>" + "".join(f"<td style='padding:1px 8px'>{c}</td>" for c in (
-                i + 1, html.escape(f["name"]), _mb(f["size"]), html.escape(str(f.get("format") or "")), rd, kind,
+                i + 1, nm, _mb(f["size"]), html.escape(str(f.get("format") or "")), rd, kind,
                 "×".join(str(x) for x in f.get("shape") or []), f"<small>{html.escape(str(f.get('note') or ''))}"
                                                                  f"</small>")) + "</tr>")
         tot = sum(f["size"] for f in fl)
@@ -569,13 +722,22 @@ class App:
 
     def _add_user_row(self, u):
         ws = {k: W.Text(value=str(u.get(k) or ""), placeholder=lbl, layout=_L(width=wd))
-              for (k, lbl, _lv), wd in zip(md.USER_FIELDS[:5], ("220px", "220px", "200px", "190px", "120px"))}
+              for (k, lbl, _lv), wd in zip(md.USER_FIELDS[:5], ("210px", "210px", "190px", "190px", "110px"))}
         for w in ws.values():
             w.observe(lambda _ch: self._refresh_check(), names="value")
         rm = W.Button(icon="times", tooltip="remove", layout=_L(width="36px"))
-        row = W.HBox(list(ws.values()) + [rm])
-        entry = {"row": row, "w": ws, "extra": {k: u.get(k) for k, _l, _v in md.USER_FIELDS[5:] if u.get(k)}}
+        b_find = W.Button(icon="user", tooltip="link to a user of this NOMAD (the person then appears under "
+                                                "'Authors' of the entries with their account)",
+                          layout=_L(width="36px"))
+        w_link = W.HTML(layout=_L(width="150px"))
+        w_pick = W.Dropdown(options=[], layout=_L(width="240px", display="none"))
+        row = W.VBox([W.HBox(list(ws.values()) + [b_find, w_link, rm]), w_pick])
+        entry = {"row": row, "w": ws, "link": w_link, "pick": w_pick,
+                 "extra": {k: u.get(k) for k, _l, _v in md.USER_FIELDS[5:] if u.get(k)}}
+        if u.get("nomad_user_id"):
+            entry["extra"]["nomad_user_id"] = str(u["nomad_user_id"])
         self._user_rows.append(entry)
+        self._show_link(entry)
 
         def remove(_):
             if entry in self._user_rows:
@@ -583,7 +745,92 @@ class App:
             self.w_users.children = [e["row"] for e in self._user_rows]
             self._refresh_check()
         rm.on_click(remove)
+        b_find.on_click(lambda _: self._find_user(entry))
+        w_pick.observe(lambda ch: self._pick_user(entry, ch["new"]), names="value")
         self.w_users.children = [e["row"] for e in self._user_rows]
+
+    def _show_link(self, entry, note=""):
+        uid = entry["extra"].get("nomad_user_id")
+        entry["link"].value = (f"<small style='color:#2e7d32' title='NOMAD user {html.escape(uid)}'>✔ NOMAD user"
+                               f"</small>" if uid else f"<small style='color:#999'>{html.escape(note)}</small>")
+
+    def _search_users(self, name):
+        """Users of the connected NOMAD whose name starts like the last (or first) name in ``name``."""
+        first, last = md.split_name(name)
+        found = {}
+        for q in [x for x in (last, first.split(" ")[0] if first else "") if x and len(x) >= 2]:
+            for d in self.client.search_users(q):
+                if d.get("user_id"):
+                    found[d["user_id"]] = d
+            if found:
+                break
+        return list(found.values())
+
+    def _find_user(self, entry):
+        name = entry["w"]["name"].value.strip()
+        if not self.client:
+            self._show_link(entry, "connect in tab 4 first")
+            return
+        if not name:
+            self._show_link(entry, "enter the name first")
+            return
+        try:
+            found = self._search_users(name)
+        except NomadError as e:
+            self._show_link(entry, f"search failed: {e}")
+            return
+        if not found:
+            entry["extra"].pop("nomad_user_id", None)
+            entry["pick"].layout.display = "none"
+            self._show_link(entry, "not a user of this NOMAD")
+            return
+        def label(d):
+            full = " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x) or d.get("name") or d["user_id"]
+            return full + (f" · {d['affiliation']}" if d.get("affiliation") else "")
+        opts = [("— not linked —", "")] + [(label(d), d["user_id"]) for d in found]
+        entry["_found"] = {d["user_id"]: d for d in found}
+        entry["pick"].options = opts
+        entry["pick"].value = entry["extra"].get("nomad_user_id") if entry["extra"].get("nomad_user_id") in \
+            entry["_found"] else ""
+        entry["pick"].layout.display = "flex"
+        self._show_link(entry, f"{len(found)} user(s) found: choose")
+
+    def _pick_user(self, entry, uid):
+        if uid:
+            d = (entry.get("_found") or {}).get(uid) or {}
+            entry["extra"]["nomad_user_id"] = uid
+            full = " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x)
+            if full and not entry["w"]["name"].value.strip():
+                entry["w"]["name"].value = full
+            if d.get("affiliation") and not entry["w"]["affiliation"].value.strip():
+                entry["w"]["affiliation"].value = d["affiliation"]
+            entry["pick"].layout.display = "none"
+        else:
+            entry["extra"].pop("nomad_user_id", None)
+        self._show_link(entry)
+
+    def link_users(self):
+        """Link the users of tab 2 that are not linked yet to the user of this NOMAD with exactly that name (if
+        there is exactly one).  Returns the number of new links."""
+        if not self.client:
+            return 0
+        n = 0
+        for e in self._user_rows:
+            name = e["w"]["name"].value.strip()
+            if not name or e["extra"].get("nomad_user_id"):
+                continue
+            f, la = md.split_name(name)
+            want, alt = " ".join(f"{f} {la}".lower().split()), " ".join(f"{la} {f}".lower().split())
+            try:
+                hits = [d for d in self._search_users(name) if " ".join(
+                    f"{d.get('first_name') or ''} {d.get('last_name') or ''}".lower().split()) in (want, alt)]
+            except NomadError:
+                continue
+            if len(hits) == 1:
+                e["extra"]["nomad_user_id"] = hits[0]["user_id"]
+                self._show_link(e)
+                n += 1
+        return n
 
     def get_meta(self):
         m = md.empty()
@@ -1110,6 +1357,13 @@ class App:
         self.w_folder = W.Text(placeholder="folder in the upload (default: tem/<title>)", layout=_L(width="420px"))
         self.w_name = W.Text(placeholder="base name of the ELN files (default: from the title)",
                              layout=_L(width="420px"))
+        self.w_folder.observe(lambda ch: self.tree.set_folder(ch["new"].strip().strip("/"), notify=False),
+                              names="value")
+        self.w_orig = W.Checkbox(value=True, indent=False, description="also upload the original data, into the "
+                                                                       "subfolder", layout=_L(width="auto"),
+                                 style={"description_width": "initial"})
+        self.w_orig_name = W.Text(value=ORIGINALS, placeholder=ORIGINALS, layout=_L(width="180px"))
+        self.w_orig_note = W.HTML()
         self.w_schema = W.Checkbox(value=self.in_nomad, indent=False, style={"description_width": "initial"},
                                    description="ELN with the emingest schema (needs the plugin on that NOMAD; "
                                                "otherwise NOMAD's basic ELNMeasurement)", layout=_L(width="auto"))
@@ -1117,6 +1371,7 @@ class App:
                 ("here, before uploading", "local"), ("no conversion", "none")]
         self.w_conv = W.RadioButtons(options=opts, value="action" if self.in_nomad else "local",
                                      layout=_L(width="420px"))
+        self.w_conv.observe(lambda _ch: self._orig_state(), names="value")
         self.w_max_gb = W.FloatText(value=20.0, layout=_L(width="90px"))
         self.w_force = W.Checkbox(value=False, indent=False, description="upload although required metadata are "
                                                                          "missing", layout=_L(width="auto"))
@@ -1128,11 +1383,13 @@ class App:
         lab = lambda t: W.HTML(t, layout=_L(width="150px"))  # noqa: E731
         ui = W.VBox([self.conn_box, self.project.box,
                      W.HBox([lab("folder"), self.w_folder]), W.HBox([lab("name"), self.w_name]),
+                     W.HBox([lab("original data"), self.w_orig, self.w_orig_name, self.w_orig_note]),
                      W.HBox([lab("ELN"), self.w_schema]),
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
                      W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push]), self.w_push_status,
                      self.w_result])
+        self._orig_state()
         if not self.server_mode:
             b_local = W.Button(description="write here only", icon="folder", layout=_L(width="160px"),
                                tooltip="ELN, eln_data.yaml and (if chosen) NXem files into the session folder")
@@ -1140,6 +1397,17 @@ class App:
                                                         daemon=True).start())
             ui.children = ui.children[:-3] + (W.HBox([lab(""), self.w_push, b_local]),) + ui.children[-2:]
         return ui
+
+    def _orig_state(self):
+        """The originals must be uploaded for the conversion on NOMAD and without conversion."""
+        local = self.w_conv.value == "local"
+        if not local:
+            self.w_orig.value = True
+        self.w_orig.disabled = not local
+        self.w_orig_note.value = "" if local else ("<small style='color:#777'>needed by the NOMAD action</small>"
+                                                   if self.w_conv.value == "action" else
+                                                   "<small style='color:#777'>no conversion: they are the data"
+                                                   "</small>")
 
     def connect(self, url=None, token=None, public_url=None):
         """``public_url``: API URL for links shown to users (``url`` may be an address inside the server)."""
@@ -1164,6 +1432,9 @@ class App:
             rows[0]["w"]["name"].value = str(name)
             if me.get("affiliation"):
                 rows[0]["w"]["affiliation"].value = str(me["affiliation"])
+            if me.get("user_id"):
+                rows[0]["extra"]["nomad_user_id"] = str(me["user_id"])
+                self._show_link(rows[0])
         self.project.connect(c.url, c.token, public_url)
         if hasattr(self, "w_tpl_sel"):
             self._refresh_templates()
@@ -1200,15 +1471,15 @@ class App:
                                         f"{n}: {html.escape(nm)}</span>" if nm else
                                         "<span style='color:#1565c0'>NXem conversion done</span>")
         files = [dict(f, kind=self.kind(f)) for f in fl if not f["name"].lower().endswith(".eln")]
+        orig = self.w_orig_name.value.strip().strip("/") or ORIGINALS if self.w_orig.value else ""
         ds = ingest.build_dataset(files, meta, name, folder, out, schema="plugin" if self.w_schema.value else "core",
                                   conversion=conversion or self.w_conv.value, max_gb=self.w_max_gb.value,
-                                  callback=cb)
-        items, results = ds["items"], ds["results"]
+                                  callback=cb, originals=orig)
         if ds["workflow"]:
-            self.w_result.value = self._results_html(results) + elnm.preview_svg(ds["workflow"])
+            self.w_result.value = self._results_html(ds["results"]) + elnm.preview_svg(ds["workflow"])
         if report:
             self.w_push_status.value = _ok(f"✔ written into {out}")
-        return {"name": name, "folder": folder, "items": items, "results": results, "meta": meta, "out": out}
+        return ds
 
     def _results_html(self, rec):
         rows = "".join(f"<tr><td style='padding:0 8px'>{html.escape(os.path.basename(r['inputs'][0]))}</td>"
@@ -1245,7 +1516,16 @@ class App:
             raise ValueError("choose the NOMAD project (tab 1 or 4)")
         if self.project.w_sel.value == NEW and not self.project.can_create():
             raise ValueError("the maximum number of open NOMAD projects is reached: choose an existing project")
+        uid = self.project.w_sel.value
+        with self.lock:
+            other = [f["name"] for f in self.files.values() if f.get("nomad_upload") and f["nomad_upload"] != uid]
+        if other:
+            raise ValueError(f"{len(other)} file(s) are in another NOMAD project ({', '.join(other[:3])}): choose "
+                             f"that project or remove them in tab 1")
         conv = self.w_conv.value
+        n_link = self.link_users()
+        if n_link:
+            self.log(f"{n_link} user(s) linked to their NOMAD account")
         self.w_push_status.value = "<i>preparing …</i>"
         p = self.prepare(conversion=conv)
         t0 = time.time()
@@ -1255,7 +1535,6 @@ class App:
             self.w_push_status.value = (f"<span style='color:#1565c0'>⬆ to NOMAD: {100 * sent / max(size, 1):.0f} % "
                                         f"({_mb(sent)} of {_mb(size)}, {rate:.1f} MB/s)</span><progress "
                                         f"value='{sent}' max='{size}' style='width:300px;margin-left:8px'></progress>")
-        uid = self.project.w_sel.value
         if uid == NEW:
             try:
                 uid = create_project(self.client.url, self.client.token, self.project.w_name.value.strip()
@@ -1277,9 +1556,8 @@ class App:
         self.w_push_status.value = msg
         self._list_uploads()
         if conv == "action":
-            data = {"upload_id": uid, "folder": p["folder"], "eln_data": f"{p['folder']}/{p['name']}.eln_data.yaml",
-                    "eln_entry": f"{p['folder']}/{p['name']}.archive.yaml", "name": p["name"],
-                    "max_file_gb": float(self.w_max_gb.value)}
+            from . import ingest
+            data = ingest.action_input(p, uid, self.w_max_gb.value)
             try:
                 iid = self.client.start_action(ACTION_ID, data)
             except NomadError as e:

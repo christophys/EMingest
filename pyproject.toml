@@ -44,6 +44,7 @@ emingest-ingest = "emingest.cli:main"
 emingest_dashboard = "emingest_nomad.dashboards:emingest_dashboard"
 emingest_schema = "emingest_nomad.schema_packages:tem_schema"
 emingest_nxem_conversion = "emingest_nomad.actions:emingest_nxem_conversion"
+emingest_nxem_authors = "emingest_nomad.normalizers:nxem_authors"
 
 [project.entry-points.'pynxtools.reader']
 tem = "emingest.nx_reader:TEMReader"

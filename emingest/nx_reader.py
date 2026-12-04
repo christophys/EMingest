@@ -28,6 +28,7 @@ from pynxtools.dataconverter.readers.base.reader import BaseReader
 from . import formats, nion
 
 ENTRY = 1
+NOMAD_USER_PREFIX = "nomad:"          # NXuser/facility_user_id of a user registered in the NOMAD (Oasis)
 
 
 def _sha256(path):
@@ -181,6 +182,42 @@ def write_signal(template, signal, event, source, checksum, kind="", plugin="", 
     return grp
 
 
+_DATA_GROUP = re.compile(
+    r"^(/ENTRY\[entry(\d+)\]/measurement/eventID\[event(\d+)\]/(?:(imageID|spectrumID)\[(?:image|spectrum)(\d+)\]/"
+    r"(?:image|spectrum|stack)_\dd|DATA\[data(\d+)\]))/")
+_SIGNALS = ("real", "complex", "intensity", "magnitude", "data")
+
+
+def set_default_plot(template, entry=ENTRY):
+    """``@default`` chain (root -> entry -> measurement -> event -> image / spectrum -> NXdata) to the first data set
+    of the file: the image, diffraction pattern, spectrum, series, 4D-STEM data or spectrum image of the first event
+    (lowest event number; in an event images before spectra).  Replaces the choice of pynxtools-em, which prefers
+    spectra over images and does not know 4D data.  Returns the NXdata path or None."""
+    cands = {}
+    for k in template.keys():
+        m = _DATA_GROUP.match(k)
+        if not m or int(m.group(2)) != entry:
+            continue
+        grp = m.group(1)
+        if grp in cands:
+            continue
+        has = f"{grp}/@signal" in template or any(f"{grp}/{s}" in template for s in _SIGNALS)
+        if has:
+            sub = int(m.group(5) or m.group(6) or 0)
+            cands[grp] = (int(m.group(3)), 0 if m.group(4) == "imageID" else 1 if m.group(4) else 2, sub, grp)
+    if not cands:
+        return None
+    grp = min(cands.values())[3]
+    for k in [k for k in template.keys() if k.endswith("/@default") or k == "/@default"]:
+        del template[k]
+    trg = "/"
+    for part in grp.strip("/").split("/"):
+        m = re.match(r"^[^\[]*\[([^\]]+)\]$", part)
+        template[f"{trg}@default"] = m.group(1) if m else part
+        trg += f"{part}/"
+    return grp
+
+
 def _id_type(v):
     lv = v.lower()
     if lv.startswith(("10.", "doi:", "https://doi.org/")):
@@ -243,19 +280,24 @@ def add_extra_metadata(template, eln):
             template[f"{cg}/space_group"] = str(c["space_group"])
     if s.get("atom_types") and not template.get(f"{sb}/atom_types"):
         template[f"{sb}/atom_types"] = str(s["atom_types"])
+    # users: the ORCID into the NXuser field ORCID and the NOMAD user ID into facility_user_id -- not as
+    # identifierNAME, from which NOMAD (pynxtools) makes a separate "identifier" entry for every user
     for k in list(template.keys()):                     # pynxtools-em: ORCID as undocumented "identifier" (DOI)
-        if "/userID[" in k and k.endswith("/identifier") and template.get(k):
-            ident = str(template[k])
-            m = re.search(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", ident)
+        if "/userID[" in k and (k.endswith("/identifier") or k.endswith("/identifier/@type")):
             del template[k]
-            if f"{k}/@type" in template:
-                del template[f"{k}/@type"]
-            if m:
-                template[f"{k}NAME[identifier_orcid]"] = f"https://orcid.org/{m.group(0)}"
-                template[f"{k}NAME[identifier_orcid]/@type"] = "ORCID"
-            else:
-                template[f"{k}NAME[identifier_other]"] = ident
-                template[f"{k}NAME[identifier_other]/@type"] = _id_type(ident)
+    i = 0
+    for u in eln.get("user") or []:
+        if not isinstance(u, dict) or not u:
+            continue
+        i += 1                                          # numbering of pynxtools-em: non-empty user records
+        ug = f"/ENTRY[entry{ENTRY}]/userID[user{i}]"
+        m = re.search(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", str(u.get("orcid") or ""))
+        if m:
+            template[f"{ug}/ORCID"] = f"https://orcid.org/{m.group(0)}"
+        if u.get("nomad_user_id"):
+            template[f"{ug}/facility_user_id"] = f"{NOMAD_USER_PREFIX}{u['nomad_user_id']}"
+        if not template.get(f"{ug}/name") and u.get("name"):
+            template[f"{ug}/name"] = str(u["name"])
     if ins and not template.get(f"{base}/name"):
         template[f"{base}/name"] = str(ins.get("model") or ins.get("vendor") or "electron microscope")
 
@@ -309,14 +351,11 @@ class TEMReader(BaseReader):
                     event += 1
             if data and event == 1:
                 raise ValueError("no data could be read from " + ", ".join(os.path.basename(f) for f in data))
-            try:
-                from pynxtools_em.utils.nx_default_plots import NxEmDefaultPlotResolver
-                NxEmDefaultPlotResolver().priority_select(out, ENTRY)
-            except Exception as e:  # noqa: BLE001
-                print(f"tem reader: no default plot: {e}")
         if elns:
             with open(elns[0], encoding="utf-8") as f:
                 add_extra_metadata(out, yaml.safe_load(f) or {})
+        if not set_default_plot(out):
+            print("tem reader: no default plot")
         return out
 
 

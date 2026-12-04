@@ -4,7 +4,8 @@
 |---|---|---|
 | `emingest_nomad.dashboards:emingest_dashboard` | dashboard | the app inside NOMAD at `{api_base_path}/dashboards/emingest/`, signed in with the user's NOMAD login |
 | `emingest_nomad.actions:emingest_nxem_conversion` | action | converts the TEM data files of a folder of an upload to NXem on a NOMAD CPU worker |
-| `emingest_nomad.schema_packages:tem_schema` | schema | `ELNTEMExperiment` (ELN of the data set, a `Measurement`) and `TEMConversion` (conversion record) |
+| `emingest_nomad.schema_packages:tem_schema` | schema | `ELNTEMExperiment` (ELN of the data set, a `Measurement`; users as `TEMAuthor` = NOMAD `Author` + `orcid` + NOMAD account with `AuthorEditQuantity`) and `TEMConversion` (conversion record) |
+| `emingest_nomad.normalizers:nxem_authors` | normalizer | the users of an NXem file (`/ENTRY/userID`) become the authors of its entry |
 | `tem` in `pynxtools.reader` | pynxtools reader | `dataconverter --reader tem --nxdl NXem …` |
 
 NOMAD ≥ 2.0 with the new GUI (dashboards and actions), pynxtools and pynxtools-em (part of the NOMAD distribution).
@@ -67,14 +68,30 @@ What ends up in the folder of the upload:
 
 ```
 tem/<title>/
-  <data files …>                     as uploaded
+  <file>.nxs                         one NXem file per data file (+ sidecars), processed by NOMAD as NXem entries;
+                                     default view: the first data set of the file
   <name>.archive.yaml                ELN entry (ELNTEMExperiment): description, sample, instrument, users,
                                      data files with kind / format / shape, link to elabFTW
   <name>.eln_data.yaml               metadata for pynxtools (NXem)
-  nxem/<file>.nxs                    one NXem file per data file (+ sidecars), processed by NOMAD as NXem entries
   <name>.nxem.archive.yaml           conversion record (TEMConversion): input files → NXem file, status, warnings
   <name>.workflow.archive.yaml       workflow: metadata + data files → one conversion task per file → NXem files
+  original_data/<data files …>       as uploaded (optional when converting in the dashboard; name can be changed)
 ```
+
+Files chosen in the file tree of tab 1 (already in the project) stay where they are and are not uploaded again;
+inside NOMAD the dashboard reads them in place.
+
+### Authors
+
+NOMAD's *Authors* of an entry are its main author, the coauthors of the upload and the entry's `entry_coauthors`.
+EMingest puts the users of the data set into `entry_coauthors` — of the ELN entry (schema) and of every NXem entry
+(normalizer `nxem_authors`, which reads `/ENTRY/userID`): a user with a NOMAD account (linked in tab 2, or the only
+user of this NOMAD with exactly that name) as that user, everybody else as an `Author` with name and affiliation.
+The users are not added as coauthors of the upload (that would give them write access). In the NXem files the
+ORCID is the NXuser field `ORCID` and the account `facility_user_id = nomad:<user ID>`; EMingest no longer writes
+`identifierNAME` for users, because pynxtools makes a separate "identifier" entry (`…userID_identifier…`) from
+each of them. (Sample identifiers are still written as `identifierNAME`, so all files of a sample point to one
+identifier entry.)
 
 ## The action
 
@@ -87,8 +104,8 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 ```
 
 Input: `upload_id`, `folder` (default: upload root) or a list of `files`, `eln_data` (default: the
-`*eln_data.yaml` of the folder), `eln_entry` (default: the `.archive.yaml` next to it), `output_folder`
-(default `<folder>/nxem`), `name`, `max_file_gb`, `timeout_minutes_per_file`, `timeout_hours`.
+`*eln_data.yaml` of the folder, or of the folder above an `original_data` folder), `eln_entry` (default: the
+`.archive.yaml` next to it), `output_folder` (default: the folder, or the folder above `original_data`), `name`, `max_file_gb`, `timeout_minutes_per_file`, `timeout_hours`.
 
 Steps (Temporal workflow `ConversionWorkflow`, CPU queue): `stage_conversion` (access check: only authors and
 co-authors of an unpublished upload; data files of the folder that rosettasciio or pynxtools-em can read, grouped
@@ -109,7 +126,9 @@ workflow added to the upload). The result lists converted, failed and skipped fi
    time, semi-convergence angle, field of view and scan rotation from the JSON, lossless uint16 / uint32 for
    counts, and data above 256 MB streamed into the file row by row;
 3. instrument (`/ENTRY/measurement/instrument`: name, location, type, fabrication, high tension, electron source,
-   operation mode), sample identifiers, physical form and description, ORCIDs of the users as
-   `identifier_orcid` (type ORCID).
+   operation mode), sample identifiers, physical form and description; users with `ORCID` and
+   `facility_user_id` (NOMAD account);
+4. `@default` from the root down to the NXdata of the first data set (first event; images before spectra), so
+   NOMAD and H5Web open the image, diffraction pattern, spectrum, spectrum image or 4D-STEM data first.
 
 With complete metadata in tab 2 the files validate against NXem without warnings.

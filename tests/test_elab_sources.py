@@ -156,7 +156,8 @@ def test_ingest_session_local(eln, acq, mock, tmp_path):
     f = r["folder"]
     assert f == "tem/session_42_BTO_STO_interface_session_1"
     up = mock.uploads["U1"]
-    for n in ("eels.msa", "area1/image.tif", "late.msa", "nxem/scan4d.nxs", "nxem/image.nxs",
+    for n in ("original_data/eels.msa", "original_data/area1/image.tif", "original_data/late.msa", "scan4d.nxs",
+              "image.nxs",
               "BTO_STO_interface_session_1.archive.yaml", "BTO_STO_interface_session_1.workflow.archive.yaml"):
         assert f"{f}/{n}" in up, n
     eln_arch = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.archive.yaml"])["data"]
@@ -169,7 +170,7 @@ def test_ingest_session_local(eln, acq, mock, tmp_path):
     conv = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.nxem.archive.yaml"])["data"]["conversions"]
     assert {c["status"] for c in conv} == {"ok"} and all(c["validation_warnings"] == 0 for c in conv), conv
     nx = tmp_path / "s.nxs"
-    nx.write_bytes(up[f"{f}/nxem/scan4d.nxs"])
+    nx.write_bytes(up[f"{f}/scan4d.nxs"])
     with h5py.File(nx) as h:
         smp = h["entry1/sample"]
         assert smp["identifier_owner"][()] == b"OWNER-STO-12"
@@ -243,7 +244,7 @@ def test_remote_eln_and_folder(sshd, eln, acq, mock, monkeypatch):
     finally:
         loc.close()
     assert r["status"] == "ok", r["message"]
-    assert f"{r['folder']}/area1/image.tif" in mock.uploads["U1"]
+    assert f"{r['folder']}/original_data/area1/image.tif" in mock.uploads["U1"]
     with pytest.raises(Exception, match="refused|key"):
         Location(spec, key_text=sshd["key"].replace("A", "B", 3), trust_fingerprint=fp)
 
@@ -262,7 +263,7 @@ def test_cli(eln, acq, mock, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 0, out
     new = [u for u in mock.uploads if u != "U1"][0]
-    assert mock.names[new] == "TEM sessions" and "sessions/42/late.msa" in mock.uploads[new]
+    assert mock.names[new] == "TEM sessions" and "sessions/42/original_data/late.msa" in mock.uploads[new]
     # tem-provenance config.yml + its NXem output
     cfg = tmp_path / "config.yml"
     cfg.write_text(yaml.safe_dump({"elabftw": {"base_url": None}, "nomad": {"base_url": mock.url,

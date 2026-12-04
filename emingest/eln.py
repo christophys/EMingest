@@ -125,13 +125,18 @@ def eln_archive(name, meta, files, schema="plugin", eln_data_file="", nxem_files
         data["instrument_info"] = ii
         users = []
         for u in meta.get("users") or []:
-            d = {k: u.get(k) for k, _l, _v in md.USER_FIELDS}
+            d = {k: u.get(k) for k, _l, _v in md.USER_FIELDS if k != "name"}
+            first, last = md.split_name(u.get("name"))
+            d.update(first_name=first or None, last_name=last or None)
             if d.get("orcid"):
                 d["orcid"] = md.norm_orcid(d["orcid"]) or d["orcid"]
+            if u.get("nomad_user_id"):
+                d["user"] = str(u["nomad_user_id"])        # NOMAD user (AuthorReference: the user ID)
             if any(v for v in d.values()):
-                users.append(d)
+                users.append({k: v for k, v in d.items() if v not in (None, "")})
         data["users"] = users
-        data["data_files"] = [{"name": os.path.basename(f["path"]), "file": f["path"], "kind": f.get("kind"),
+        data["data_files"] = [{"name": os.path.basename(f["path"]),
+                               "file": f["path"] if f.get("uploaded", True) else None, "kind": f.get("kind"),
                                "format": f.get("format"), "shape": f.get("shape") or None,
                                "size_mb": round(float(f.get("size") or 0) / 1e6, 3), "note": f.get("note")}
                               for f in files]
@@ -357,7 +362,19 @@ def meta_from_archive(arch):
             m["instrument"][k] = ii[k]
     if ii.get("acceleration_voltage"):
         m["instrument"]["voltage_kV"] = float(ii["acceleration_voltage"]) / 1e3
-    m["users"] = [{k: v for k, v in u.items() if v} for u in d.get("users") or []] or [{}]
+    users = []
+    for u in d.get("users") or []:
+        if not isinstance(u, dict):
+            continue
+        x = {k: v for k, v in u.items() if v and k not in ("first_name", "last_name", "user", "name")}
+        name = " ".join(str(u[k]) for k in ("first_name", "last_name") if u.get(k)) or u.get("name")
+        if name:
+            x["name"] = name
+        if isinstance(u.get("user"), str) and u["user"]:
+            x["nomad_user_id"] = u["user"]
+        if x:
+            users.append(x)
+    m["users"] = users or [{}]
     m["tags"] = list(d.get("tags") or [])
     if d.get("elabftw_entry"):
         m["source"] = {"elabftw_url": d["elabftw_entry"]}

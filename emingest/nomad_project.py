@@ -32,9 +32,10 @@ class ProjectError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------------------------- upload button
-def upload_button(accept="", multiple=True, label="Upload file(s)", width="360px"):
+def upload_button(accept="", multiple=True, label="Upload file(s)", width="360px", drop=False):
     """ipyvuetify FileInput (chunked transfer, ``.get_files()``) showing the paperclip together with the word
-    *Upload* (the plain widget shows only the paperclip).  None if ipyvuetify is not available."""
+    *Upload* (the plain widget shows only the paperclip).  ``drop``: a drop zone (dashed frame) that takes files
+    dragged onto it.  None if ipyvuetify is not available."""
     try:
         import traitlets
         from ipyvuetify.extra import FileInput
@@ -44,6 +45,19 @@ def upload_button(accept="", multiple=True, label="Upload file(s)", width="360px
     attrs = (f' label="{label}" prepend-icon="mdi-paperclip" variant="outlined" density="compact" hide-details'
              f' style="min-width:{width};max-width:{width}"')
     tpl = tpl.replace("<v-file-input", "<v-file-input" + attrs, 1)
+    if drop:
+        tpl = tpl.replace("<div>", '<div @dragover.prevent="dragging = true" @dragleave.prevent="dragging = false" '
+                                   '@drop.prevent="onDrop" :style="\'padding:6px;border:2px dashed \' + '
+                                   '(dragging ? \'#1565c0\' : \'#bbb\') + \';border-radius:6px\'">', 1)
+        tpl = tpl.replace("myfiles: undefined,", "myfiles: undefined,\n      dragging: false,", 1)
+        tpl = tpl.replace("methods: {", """methods: {
+    onDrop(e) {
+      this.dragging = false;
+      const fs = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+      if (!fs.length) return;
+      this.myfiles = this.multiple ? fs : fs[0];
+      this.setFiles(this.myfiles);
+    },""", 1)
 
     class LabeledFileInput(FileInput):
         template = traitlets.Unicode(tpl).tag(sync=True)

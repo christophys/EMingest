@@ -1,0 +1,296 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Copyright (c) 2026 Christoph T. Koch
+"""Authors of the entries (ELN schema and NXem normalizer), linking users to NOMAD accounts, the file tree of a
+NOMAD project in tab 1 (process files already in NOMAD, drop files into a folder) and the layout of the upload
+(NXem files in the main folder, originals optional in a subfolder)."""
+import contextlib
+import io
+import json
+import os
+
+import pytest
+import yaml
+from conftest import full_meta
+from mocks import TOKEN
+
+from emingest import convert
+from emingest import metadata as md
+from emingest.app import App
+from emingest.nomad import NomadClient
+from emingest.nomad_tree import UploadTree, list_tree, tree_rows
+
+USERS = [{"user_id": "uid-ada", "first_name": "Ada", "last_name": "Lovelace", "affiliation": "Analytical Engines"},
+         {"user_id": "uid-alan", "first_name": "Alan", "last_name": "Turing", "affiliation": "Bletchley"},
+         {"user_id": "uid-al2", "first_name": "Alan", "last_name": "Turing", "affiliation": "elsewhere"}]
+
+
+def _users_endpoint(mock):
+    def users(q, _b):
+        pre = (q.get("prefix") or "").lower()
+        return 200, {"data": [dict(u, name=f"{u['first_name']} {u['last_name']}") for u in USERS
+                              if u["first_name"].lower().startswith(pre) or u["last_name"].lower().startswith(pre)]}
+    mock.extra[("GET", "users")] = users
+
+
+def _search(prefix):
+    return [u for u in USERS if u["last_name"].lower().startswith(prefix.lower())]
+
+
+# ------------------------------------------------------------------------------------------------ authors
+def test_people_to_authors():
+    pytest.importorskip("nomad.datamodel")
+    from emingest_nomad.authors import find_user, people_to_authors, split_name
+    assert split_name("Lovelace, Ada") == ("Ada", "Lovelace") and split_name("Ada King Lovelace") == ("Ada King",
+                                                                                                      "Lovelace")
+    assert find_user("Ada Lovelace", search=_search) == "uid-ada"
+    assert find_user("Lovelace, Ada", search=_search) == "uid-ada"
+    assert find_user("Alan Turing", search=_search) == ""               # two users of that name: not linked
+    out = people_to_authors([{"name": "Ada Lovelace"}, {"name": "Grace Hopper", "affiliation": "Navy"},
+                             {"name": "X", "user_id": "uid-x"}, {"name": "Grace  Hopper"}, {"name": "me", "user_id":
+                                                                                            "uid-me"}],
+                            main_author_id="uid-me", search=_search)
+    assert out[0] == "uid-ada" and out[2] == "uid-x" and len(out) == 3
+    assert (out[1].first_name, out[1].last_name, out[1].affiliation, out[1].name) == ("Grace", "Hopper", "Navy",
+                                                                                      "Grace Hopper")
+
+
+def test_eln_users_are_entry_authors(tem_files, tmp_path):
+    pytest.importorskip("nomad.client")
+    from nomad.client import normalize_all, parse
+
+    from emingest import eln
+    m = full_meta()
+    m["users"] = [{"name": "Ada Lovelace", "orcid": "0000-0002-1825-0097", "affiliation": "Lab",
+                   "nomad_user_id": "uid-ada"}, {"name": "Grace Hopper", "affiliation": "Navy"}]
+    p = eln.write_eln(str(tmp_path), "s1", m, [], prefix="tem/s1")
+    arch = yaml.safe_load(open(p["eln"]))["data"]
+    assert arch["users"][0] == {"first_name": "Ada", "last_name": "Lovelace", "affiliation": "Lab",
+                                "orcid": "https://orcid.org/0000-0002-1825-0097", "user": "uid-ada"}
+    a = parse(p["eln"])[0]
+    normalize_all(a)
+    u = a.data.users
+    assert (u[0].name, u[0].orcid, u[0].user_id()) == ("Ada Lovelace", "https://orcid.org/0000-0002-1825-0097",
+                                                       "uid-ada")
+    assert u[1].name == "Grace Hopper" and u[1].m_def.name == "TEMAuthor"
+    assert "Author" in [b.name for b in u[0].m_def.all_base_sections]
+    ea = a.metadata.entry_coauthors
+    assert ea[0] in ("uid-ada",) or getattr(ea[0], "user_id", None) == "uid-ada"
+    assert ea[1].first_name == "Grace" and ea[1].last_name == "Hopper" and ea[1].affiliation == "Navy"
+    md_dict = a.metadata.m_to_dict()
+    assert md_dict["entry_coauthors"][1] == {"first_name": "Grace", "last_name": "Hopper", "affiliation": "Navy"}
+    back = eln.meta_from_archive(yaml.safe_load(open(p["eln"])))           # "reuse metadata" of an ELN entry
+    assert back["users"][0]["name"] == "Ada Lovelace" and back["users"][0]["nomad_user_id"] == "uid-ada"
+
+
+class _Ctx:
+    def __init__(self, root):
+        self.root = root
+
+    @contextlib.contextmanager
+    def raw_file(self, path, mode="rb"):
+        with open(os.path.join(self.root, path), mode) as f:
+            yield f
+
+
+def test_nxem_users_without_identifier_entries(tem_files, tmp_path):
+    """NXem: ORCID in NXuser/ORCID, NOMAD user in facility_user_id (no identifierNAME, from which NOMAD would make a
+    separate entry per user); the normalizer makes them authors of the NXem entry."""
+    pytest.importorskip("nomad.datamodel")
+    import h5py
+    from nomad.datamodel import EntryArchive, EntryMetadata
+    from nomad.datamodel.data import User
+
+    from emingest_nomad.normalizers import nxem_authors
+    m = full_meta()
+    m["users"] = [{"name": "Ada Lovelace", "orcid": "0000-0002-1825-0097", "nomad_user_id": "uid-ada"},
+                  {"name": "Grace Hopper", "affiliation": "Navy"}, {"name": "Main Author", "nomad_user_id": "uid-me"}]
+    ed = md.write_eln_data(m, str(tmp_path / "s.eln_data.yaml"))
+    r = convert.convert_group([os.path.join(tem_files, "si.hspy")], ed, str(tmp_path / "si.nxs"), isolate=False)
+    assert r["status"] == "ok" and r["warnings"] == 0, r["log"][-1500:]
+    with h5py.File(tmp_path / "si.nxs") as h:
+        u1, u2 = h["entry1/user1"], h["entry1/user2"]
+        assert u1["ORCID"][()] == b"https://orcid.org/0000-0002-1825-0097"
+        assert u1["facility_user_id"][()] == b"nomad:uid-ada" and "facility_user_id" not in u2
+        assert not [k for k in list(u1) + list(u2) if k.startswith("identifier")]
+    back = md.from_nxem(str(tmp_path / "si.nxs"))
+    assert back["users"][0]["orcid"] == "https://orcid.org/0000-0002-1825-0097"
+    assert back["users"][0]["nomad_user_id"] == "uid-ada"
+    a = EntryArchive(metadata=EntryMetadata(mainfile="si.nxs", main_author=User(user_id="uid-me", first_name="Main",
+                                                                                 last_name="Author")),
+                     m_context=_Ctx(str(tmp_path)))
+    nxem_authors.load().normalize(a)
+    ea = a.metadata.entry_coauthors
+    assert len(ea) == 2 and (ea[0] == "uid-ada" or ea[0].user_id == "uid-ada")
+    assert (ea[1].first_name, ea[1].last_name, ea[1].affiliation) == ("Grace", "Hopper", "Navy")
+    # other files are left alone
+    b = EntryArchive(metadata=EntryMetadata(mainfile="s.eln_data.yaml"), m_context=_Ctx(str(tmp_path)))
+    nxem_authors.load().normalize(b)
+    assert not b.metadata.entry_coauthors
+
+
+def test_link_users_in_tab2(mock, tmp_path):
+    _users_endpoint(mock)
+    mock.extra[("GET", "users/me")] = lambda q, b: (200, {"user_id": "uid-ada", "name": "Ada Lovelace"})
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    rows = app._user_rows
+    assert rows[0]["extra"]["nomad_user_id"] == "uid-ada" and "NOMAD user" in rows[0]["link"].value   # = me
+    m = app.get_meta()
+    m["users"] += [{"name": "Alan Turing"}, {"name": "Grace Hopper"}]
+    app.set_meta(m)
+    assert app._user_rows[0]["extra"]["nomad_user_id"] == "uid-ada"                  # kept through get/set_meta
+    alan = app._user_rows[1]
+    app._find_user(alan)                                       # two users of that name: the user chooses
+    assert alan["pick"].layout.display == "flex" and len(alan["pick"].options) == 3
+    alan["pick"].value = "uid-alan"
+    assert alan["extra"]["nomad_user_id"] == "uid-alan" and app._user_rows[1]["w"]["affiliation"].value == \
+        "Bletchley"
+    app._find_user(app._user_rows[2])
+    assert "not a user" in app._user_rows[2]["link"].value
+    assert app.get_meta()["users"][1]["nomad_user_id"] == "uid-alan"
+    assert md.eln_data(app.get_meta())["user"][1]["nomad_user_id"] == "uid-alan"
+    # automatic: exactly one user of that name
+    m = app.get_meta()
+    m["users"] = [{"name": "Lovelace, Ada"}, {"name": "Alan Turing"}]
+    app.set_meta(m)
+    assert app.link_users() == 1 and app._user_rows[0]["extra"]["nomad_user_id"] == "uid-ada"
+    assert "nomad_user_id" not in app._user_rows[1]["extra"]
+
+
+# ------------------------------------------------------------------------------------------------ file tree
+def _project(mock, tem_files):
+    mock.uploads["U1"].update({f"tem/s1/original_data/{n}": open(os.path.join(tem_files, n), "rb").read()
+                               for n in ("eels.msa", "si.hspy")})
+    mock.uploads["U1"]["tem/s1/notes/readme.txt"] = b"hello"
+    mock.uploads["U1"]["top.txt"] = b"x"
+
+
+def test_tree_listing(mock, tem_files):
+    _project(mock, tem_files)
+    c = NomadClient(mock.url, TOKEN)
+    ent, cut = list_tree(c, "U1")
+    assert not cut and ent["tem/s1/original_data/eels.msa"][0] and not ent["tem"][0]
+    rows = tree_rows(ent)
+    assert [p for p, _l in rows] == ["tem", "tem/s1", "tem/s1/notes", "tem/s1/notes/readme.txt",
+                                     "tem/s1/original_data", "tem/s1/original_data/eels.msa",
+                                     "tem/s1/original_data/si.hspy", "top.txt"]
+    assert rows[1][1].startswith(" " * 8 + "📁 s1/")
+    added, folders = [], []
+    t = UploadTree(on_add=added.append, on_folder=folders.append)
+    t.load(c, "U1")
+    t.w_list.value = ("tem/s1",)                               # a folder: the folder of the data set
+    assert t.folder == "tem/s1" and folders == ["tem/s1"] and "◀ data set" in dict(
+        (v, k) for k, v in t.w_list.options)["tem/s1"]
+    t.w_list.value = ("tem/s1/original_data", "top.txt")
+    t.add_selected()
+    assert added == [["tem/s1/original_data/eels.msa", "tem/s1/original_data/si.hspy", "top.txt"]]
+    t.new_folder("session2")
+    assert t.folder == "tem/s1/session2" and "tem/s1/session2" in t._all and folders[-1] == "tem/s1/session2"
+    t.load(c, None)                                            # new project: empty tree, folders can be created
+    assert [v for _l, v in t.w_list.options] == ["", "tem", "tem/s1", "tem/s1/session2"]
+    assert "new project" in t.w_info.value
+
+
+def _app(mock, tmp_path, server_mode=False):
+    app = App(work_dir=str(tmp_path / "w"), server_mode=server_mode, nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.project.w_sel.value = "U1"
+    app._project_changed()
+    return app
+
+
+def test_process_files_already_in_nomad(mock, tem_files, tmp_path):
+    """Files of the project are processed without uploading them again; NXem files go into the main folder, the
+    originals are not uploaded (option off, conversion here)."""
+    _project(mock, tem_files)
+    app = _app(mock, tmp_path)
+    assert app.w_tree_box.layout.display == "flex" and "4 file(s)" in app.tree.w_info.value
+    app.tree.w_list.value = ("tem/s1/original_data",)
+    app.tree.add_selected()
+    import time
+    for _ in range(100):
+        if len(app.files) == 2:
+            break
+        time.sleep(0.1)
+    assert app.wait_inspected() and set(app.files) == {"eels.msa", "si.hspy"}
+    assert app.files["eels.msa"]["nomad_path"] == "tem/s1/original_data/eels.msa"
+    assert app.files["si.hspy"]["kind"] == "spectrum image" and "in NOMAD" in app.w_table.value
+    assert app.w_folder.value == "tem/s1"                     # the folder above original_data
+    app.set_meta(full_meta())
+    app.w_conv.value = "local"
+    app.w_schema.value = True
+    app.w_orig.value = False
+    n_bodies = len(mock.bodies)
+    before = dict(mock.uploads["U1"])
+    app.push()
+    assert "✔" in app.w_push_status.value, app.w_push_status.value
+    up = mock.uploads["U1"]
+    new = sorted(set(up) - set(before))
+    assert new == ["tem/s1/STO_session.archive.yaml", "tem/s1/STO_session.eln_data.yaml",
+                   "tem/s1/STO_session.nxem.archive.yaml", "tem/s1/STO_session.workflow.archive.yaml",
+                   "tem/s1/eels.nxs", "tem/s1/si.nxs"], new
+    assert len(mock.bodies) == n_bodies + 1                    # one zip: ELN files + NXem files, no originals
+    eln = yaml.safe_load(up["tem/s1/STO_session.archive.yaml"])["data"]
+    assert sorted(f["file"] for f in eln["data_files"]) == ["tem/s1/original_data/eels.msa",
+                                                            "tem/s1/original_data/si.hspy"]
+    conv = yaml.safe_load(up["tem/s1/STO_session.nxem.archive.yaml"])["data"]["conversions"]
+    assert {c["nxem_file"] for c in conv} == {"tem/s1/eels.nxs", "tem/s1/si.nxs"}
+    # files of another project are refused
+    app.project.refresh()
+    mock.uploads["U2"] = {}
+    app.project.refresh(select="U2")
+    app.push()
+    assert "another NOMAD project" in app.w_push_status.value
+
+
+def test_originals_option_and_custom_subfolder(mock, tem_files, tmp_path):
+    app = _app(mock, tmp_path)
+    app.add_local(os.path.join(tem_files, "eels.msa"))
+    app.set_meta(full_meta())
+    assert app.w_conv.value == "local" and not app.w_orig.disabled and app.w_orig.value
+    app.w_conv.value = "action"
+    assert app.w_orig.disabled and app.w_orig.value and "needed" in app.w_orig_note.value
+    app.w_conv.value = "local"
+    app.w_orig_name.value = "raw"
+    app.w_folder.value = "tem/x"
+    assert app.tree.folder == "tem/x"
+    app.push()
+    assert "✔" in app.w_push_status.value, app.w_push_status.value
+    assert {"tem/x/raw/eels.msa", "tem/x/eels.nxs"} <= set(mock.uploads["U1"])
+
+
+def test_drop_files_into_a_folder(mock, tem_files, tmp_path):
+    pytest.importorskip("ipyvuetify")
+    app = _app(mock, tmp_path, server_mode=True)
+    assert app.w_drop is not None and "uploaded into the chosen folder" in app.w_drop.template
+    app.tree.new_folder("tem/new_session")
+    assert app.w_folder.value == "tem/new_session"
+    data = open(os.path.join(tem_files, "eels.msa"), "rb").read()
+    app.w_drop.get_files = lambda timeout=0: [{"name": "eels.msa", "size": len(data), "file_obj": io.BytesIO(data)}]
+    app._drop_job([{"name": "eels.msa", "size": len(data)}])
+    assert "✔ 1 file(s) uploaded into tem/new_session/original_data" in app.w_up_progress.value, \
+        app.w_up_progress.value
+    assert mock.uploads["U1"]["tem/new_session/original_data/eels.msa"] == data
+    assert app.tree.folder == "tem/new_session" and "tem/new_session/original_data/eels.msa" in app.tree.entries
+    assert app.wait_inspected() and app.files["eels.msa"]["nomad_path"] == "tem/new_session/original_data/eels.msa"
+    app.set_meta(full_meta())
+    app.w_conv.value = "action"
+    started = []
+    mock.extra[("POST", "actions/emingest_nomad.actions:emingest_nxem_conversion/start")] = \
+        lambda q, b: (started.append(json.loads(b)), (200, {"action_instance_id": "i1"}))[1]
+    mock.extra[("GET", "actions/i1/status")] = lambda q, b: (200, {"status": "COMPLETED"})
+    mock.extra[("GET", "actions/i1/result")] = lambda q, b: (200, {"message": "1 of 1"})
+    app.push()
+    assert "✔" in app.w_push_status.value, app.w_push_status.value
+    d = started[0]["data"]
+    assert d["files"] == ["tem/new_session/original_data/eels.msa"] and d["output_folder"] == "tem/new_session"
+    assert sum(1 for k in mock.uploads["U1"] if k.endswith("eels.msa")) == 1     # not uploaded twice
+
+
+def test_download_when_not_inside_nomad(mock, tmp_path):
+    mock.uploads["U1"]["a/b c.txt"] = b"0123456789" * 1000
+    c = NomadClient(mock.url, TOKEN)
+    seen = []
+    p = c.download_to("U1", "a/b c.txt", str(tmp_path / "x" / "b c.txt"), progress=lambda d, t: seen.append(d),
+                      chunk=4096)
+    assert open(p, "rb").read() == b"0123456789" * 1000 and seen[-1] == 10000 and len(seen) == 3

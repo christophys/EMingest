@@ -28,10 +28,18 @@ stand-alone web app.
 
 ![Tab 1: files](docs/screenshots/01_files.png)
 
+![Tab 1: files already in the NOMAD project](docs/screenshots/01_nomad_tree.png)
+
 * **NOMAD project:** choose where everything goes — a **new project** (offered as long as you have fewer open
   projects than your NOMAD allows; the count is shown) or one of your existing, unpublished uploads.
 * **Upload file(s):** pick as many files as you like; they are transferred in chunks with a progress bar, so
   multi-GB data sets are no problem.
+* **Already in NOMAD:** the file tree of the chosen project (empty for a new project). Select files or folders
+  and click *process the selected files*: they become files of the data set without being uploaded again (inside
+  NOMAD they are read where they are). Clicking a folder makes it the **folder of the data set** (where the NXem
+  files and the ELN entry go; clicking an `original_data` folder chooses the folder above it). *create* adds a new
+  folder, and files dropped on the **drop zone** are uploaded straight into the chosen folder (into its
+  `original_data` subfolder if the originals are kept, see tab 4) and added to the data set.
 * Every file is opened lazily and classified: **format**, which library **reads** it, the **kind** of data
   (image, diffraction pattern, spectrum, spectrum image, focal series, tilt series, 4D-STEM, …) and its **shape**.
   The kind can be corrected for selected files. Files that no reader understands (notes, PDFs, …) are kept and
@@ -49,12 +57,18 @@ stand-alone web app.
   files.
 * Experiment, project, tags, **users** (name, affiliation, e-mail, **ORCID**, role), sample, instrument (vendor,
   model, type, high tension, electron source, mode, detectors).
+* **Users are the authors** of the data in NOMAD: they appear under *Authors* of the ELN entry and of every NXem
+  entry. The button with the person icon links a user to their **account on this NOMAD** (search by name; with
+  several matches you choose); you are linked automatically when you connect, and on upload every user whose
+  name matches exactly one account is linked. Users without an account are listed with name and affiliation.
 * *Reuse metadata* fills the form from an earlier data set (`*.eln_data.yaml` or `*.archive.yaml`).
 * *Templates* keep the metadata of the form for later data sets: *save* stores it under a name, for your NOMAD
   account or — *for all users* — for everyone on this NOMAD (e.g. the settings of an instrument); *load* fills
   the form (empty fields, or all with *overwrite filled fields*); *delete* removes your templates. *download*
   saves the metadata as a `.emingest-metadata.yaml` file on your computer, *Load from disk* reads such a file
   (or an `eln_data.yaml` / ELN archive). The eLabFTW link of a data set is not kept in templates.
+
+![Tab 2: users linked to their NOMAD accounts](docs/screenshots/02_authors.png)
 
 ![Tab 2: metadata templates](docs/screenshots/02_templates.png)
 
@@ -146,6 +160,10 @@ Choose the project and folder and how the data are converted to **NeXus NXem**:
   files);
 * **no conversion**.
 
+**Original data:** *also upload the original data, into the subfolder* `original_data` (the name can be
+changed). Optional when converting here — leave it off to keep only the NXem files; always on for the NOMAD
+action (it converts them there) and without conversion. Files that are already in NOMAD are never uploaded again.
+
 ![Tab 4: conversion by the NOMAD action](docs/screenshots/05_nomad_action.png)
 
 With the action, the files are uploaded first and converted on a NOMAD worker afterwards.
@@ -154,14 +172,20 @@ What ends up in the NOMAD project:
 
 ```
 tem/<session>/
-  <data files …>                   as uploaded
-  <name>.archive.yaml              NOMAD ELN entry (description, sample + history, instrument, users,
+  <file>.nxs                       one NXem file per data file (the main data) — NOMAD shows them as
+                                   electron-microscopy entries, opening on the first image / diffraction
+                                   pattern / spectrum / 4D-STEM data set
+  <name>.archive.yaml              NOMAD ELN entry (description, sample + history, instrument, users as authors,
                                    data files with kind / format / shape, link to elabFTW)
   <name>.eln_data.yaml             the metadata for pynxtools
-  nxem/<file>.nxs                  one NXem file per data file — NOMAD shows them as electron-microscopy entries
   <name>.nxem.archive.yaml         conversion record: which file gave which NXem file, status, warnings
   <name>.workflow.archive.yaml     the workflow shown above
+  original_data/<data files …>     as uploaded (optional, see above)
 ```
+
+The users of the data set are the **authors** of these entries (NOMAD's *Authors*: the uploader plus the users —
+linked to their NOMAD accounts where possible); they are not made coauthors of the upload, so they get no
+editing rights.
 
 ---
 
@@ -176,7 +200,11 @@ EMingest registers a pynxtools reader called `tem`:
    `image_3d` (focal / tilt / time series), `image_4d` (4D-STEM), `spectrum_0d` … `spectrum_3d` (spectra, line
    scans, spectrum images) — with axes, units and the checksum of the source file;
 3. **Nion Swift exports** take the same path (see below);
-4. the instrument, sample and user metadata of the form are added (ORCIDs as `identifier_orcid`).
+4. the instrument, sample and user metadata of the form are added: the ORCID in the `ORCID` field of NXuser and
+   the NOMAD account in `facility_user_id` (`nomad:<user ID>`) — not as `identifierNAME`, from which NOMAD would
+   make a separate "identifier" entry for every user;
+5. the default view (`@default` from the file root down to the NXdata group) points to the first data set: the
+   image, diffraction pattern, spectrum, series, spectrum image or 4D-STEM data of the first event.
 
 With the required and recommended fields filled in, the NXem files validate without warnings. Each file is
 converted in its own process, with limits on size and time, so one broken file does not stop the others.
@@ -234,7 +262,7 @@ pip install "emingest[formats,remote] @ git+https://github.com/christophys/EMing
   m["sample"].update(name="STO lamella", chemical_formula="SrTiO3", preparation_date="2026-11-01")
   m["instrument"].update(vendor="JEOL", model="ARM200F", voltage_kV=200)
   metadata.write_eln_data(m, "s1.eln_data.yaml")
-  convert.convert_all(["a.dm4", "b.emd", "c.hspy"], "s1.eln_data.yaml", "nxem/")
+  convert.convert_all(["a.dm4", "b.emd", "c.hspy"], "s1.eln_data.yaml", "out/")
   ```
 
   ```bash

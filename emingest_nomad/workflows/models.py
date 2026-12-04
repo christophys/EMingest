@@ -19,7 +19,8 @@ class ConversionInput(BaseModel):
                                           "the one in the folder")
     eln_entry: str = Field("", description="ELN entry of the data set (*.archive.yaml written by the emingest "
                                            "dashboard); default: the one next to the eln_data.yaml")
-    output_folder: str = Field("", description="folder for the NXem files; default: <folder>/nxem")
+    output_folder: str = Field("", description="folder for the NXem files (the main data); default: the folder "
+                                               "(its parent if the folder is 'original_data')")
     name: str = Field("", description="base name of the conversion record and workflow; default: from the "
                                       "eln_data.yaml / folder")
     max_file_gb: float = Field(20.0, gt=0, description="files (with sidecars) larger than this are not converted")

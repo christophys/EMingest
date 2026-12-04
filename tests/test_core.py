@@ -81,7 +81,7 @@ def _tree(path):
     with h5py.File(path, "r") as f:
         f.visititems(lambda n, o: out.__setitem__(n, o))
         return {n: (o[()] if isinstance(o, h5py.Dataset) and o.size < 50 else getattr(o, "shape", None))
-                for n, o in out.items()}, {n: dict(o.attrs) for n, o in out.items()}
+                for n, o in out.items()}, {n: dict(o.attrs) for n, o in list(out.items()) + [("", f)]}
 
 
 def test_conversion_to_nxem(tem_files, tmp_path):
@@ -100,13 +100,20 @@ def test_conversion_to_nxem(tem_files, tmp_path):
     assert list(a["entry1/measurement/event1/image1/image_4d"]["axes"]) == ["axis_m", "axis_k", "axis_j", "axis_i"]
     assert a["entry1/measurement/event1/image1/image_4d/axis_i"]["units"] == "mrad"
     assert v["entry1/measurement/instrument/fabrication/model"] == b"Titan Themis"
-    assert v["entry1/user1/identifier_orcid"] == b"https://orcid.org/0000-0002-1825-0097"
+    assert v["entry1/user1/ORCID"] == b"https://orcid.org/0000-0002-1825-0097"     # NXuser field, no identifier
+    assert not any(k.startswith("entry1/user1/identifier") for k in v)
+    # default view: the first data set (4D-STEM here), not the choice of pynxtools-em
+    assert a[""]["default"] == "entry1" and a["entry1"]["default"] == "measurement"
+    assert a["entry1/measurement"]["default"] == "event1" and a["entry1/measurement/event1"]["default"] == "image1"
+    assert a["entry1/measurement/event1/image1"]["default"] == "image_4d"
     assert v["entry1/sample/thickness"] == pytest.approx(4e-8)
     v, a = _tree(str(tmp_path / "nx" / "focal.nxs"))
     assert v["entry1/measurement/event1/image1/image_3d/real"] == (5, 24, 24)
     assert a["entry1/measurement/event1/image1/image_3d/axis_k"]["long_name"] == "defocus (nm)"
     v, a = _tree(str(tmp_path / "nx" / "si.nxs"))
     assert v["entry1/measurement/event1/spectrum1/spectrum_2d/intensity"] == (4, 5, 32)
+    assert a["entry1/measurement/event1"]["default"] == "spectrum1"       # spectrum image
+    assert a["entry1/measurement/event1/spectrum1"]["default"] == "spectrum_2d"
     v, a = _tree(str(tmp_path / "nx" / "eels.nxs"))      # pynxtools-em (EMSA parser)
     assert any(k.endswith("spectrum_0d/intensity") for k in v)
     # in-process conversion and the size limit

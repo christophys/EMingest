@@ -58,34 +58,61 @@ def flag_window(infos, window, zone=ts.DEFAULT_TZ):
     return n
 
 
-def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="none", max_gb=None, callback=None):
+ORIGINALS = "original_data"
+
+
+def _join(*parts):
+    return "/".join(p.strip("/") for p in parts if p and p.strip("/"))
+
+
+def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="none", max_gb=None, callback=None,
+                  originals=ORIGINALS):
     """ELN entry + eln_data.yaml (+ NXem files, conversion record, workflow for conversion="local") in ``out``.
 
-    ``files``: [dict(path (local), name (inside the folder), kind, format, shape, size, note)].
-    Returns dict(name, folder, items=[(local, path inside folder)], results, workflow, meta, out)."""
+    Layout in the upload: the NXem files (the main data), the ELN entry, ``eln_data.yaml`` and the conversion
+    record are written into ``folder``; the original data files into ``folder/<originals>`` (not uploaded if
+    ``originals`` is empty, which needs conversion="local").
+
+    ``files``: [dict(path (local), name, kind, format, shape, size, note, nomad_path)]; ``nomad_path``: the file is
+    already in the NOMAD upload at that path (not uploaded again).
+    Returns dict(name, folder, items=[(local, path inside folder)], data_paths (paths of the data files in the
+    upload), results, workflow, meta, out)."""
     os.makedirs(out, exist_ok=True)
+    originals = str(originals or "").strip().strip("/")
+    if ".." in originals.split("/"):
+        raise ValueError("invalid name of the folder for the original data")
     data = [f for f in files if not f["name"].lower().endswith(META_SUFFIXES)]
-    flist = [dict(path=f"{folder}/{f['name']}", kind=f.get("kind_user") or f.get("kind"), format=f.get("format"),
-                  shape=f.get("shape"), size=f.get("size"), note=f.get("note")) for f in data]
+    if conversion != "local" and not originals and any(not f.get("nomad_path") for f in data):
+        raise ValueError("the original data must be uploaded for the conversion on NOMAD (or without conversion)")
+
+    def in_upload(f):
+        """Path of the data file in the upload ('' if it is not uploaded)."""
+        if f.get("nomad_path"):
+            return f["nomad_path"].strip("/")
+        return _join(folder, originals, f["name"]) if originals else ""
+    flist = [dict(path=in_upload(f) or f["name"], kind=f.get("kind_user") or f.get("kind"), format=f.get("format"),
+                  shape=f.get("shape"), size=f.get("size"), note=f.get("note"), uploaded=bool(in_upload(f)))
+             for f in data]
     paths = elnm.write_eln(out, name, meta, flist, prefix=folder, schema=schema)
-    items = [(f["path"], f["name"]) for f in data] + [(p, os.path.basename(p)) for p in paths.values()]
+    items = [(f["path"], _join(originals, f["name"])) for f in data if originals and not f.get("nomad_path")]
+    items += [(p, os.path.basename(p)) for p in paths.values()]
     rec, workflow = [], None
     if conversion == "local":
         nxdir = os.path.join(out, "nxem")
         results = cv.convert_all([f["path"] for f in data], paths["eln_data"], nxdir, callback=callback,
                                  max_gb=max_gb)
-        by_local = {f["path"]: f"{folder}/{f['name']}" for f in data}
-        items += [(r["output"], "nxem/" + os.path.basename(r["output"])) for r in results if r["status"] == "ok"]
+        by_local = {f["path"]: in_upload(f) or f["name"] for f in data}
+        items += [(r["output"], os.path.basename(r["output"])) for r in results if r["status"] == "ok"]
         rec = [dict(r, inputs=[by_local.get(p, p) for p in r["inputs"]],
-                    output=f"{folder}/nxem/{os.path.basename(r['output'])}") for r in results]
+                    output=_join(folder, os.path.basename(r["output"]))) for r in results]
         for r in rec:
             r.pop("log", None)
-        arch = elnm.write_conversion(out, name, rec, [x["path"] for x in flist], prefix=folder,
+        arch = elnm.write_conversion(out, name, rec, [x["path"] for x in flist if x["uploaded"]], prefix=folder,
                                      eln_entry=f"{folder}/{name}.archive.yaml", schema=schema)
         items += [(p, os.path.basename(p)) for p in arch.values()]
         workflow = arch["workflow"]
     return {"name": name, "folder": folder, "items": items, "results": rec, "workflow": workflow, "meta": meta,
-            "out": out}
+            "out": out, "data_paths": [in_upload(f) for f in data if in_upload(f)], "originals": originals}
 
 
 def upload_dataset(client, ds, upload_id, progress=None, tmp_dir=None, wait=True, timeout=1800):
@@ -94,10 +121,16 @@ def upload_dataset(client, ds, upload_id, progress=None, tmp_dir=None, wait=True
     return {"upload": r, "state": st}
 
 
+def action_input(ds, upload_id, max_gb=20.0):
+    """Input of the NXem conversion action for a data set of :func:`build_dataset` (its files in the upload)."""
+    return {"upload_id": upload_id, "folder": ds["folder"], "files": list(ds.get("data_paths") or []),
+            "output_folder": ds["folder"], "eln_data": f"{ds['folder']}/{ds['name']}.eln_data.yaml",
+            "eln_entry": f"{ds['folder']}/{ds['name']}.archive.yaml", "name": ds["name"],
+            "max_file_gb": float(max_gb)}
+
+
 def start_action(client, ds, upload_id, max_gb=20.0):
-    return client.start_action(ACTION_ID, {
-        "upload_id": upload_id, "folder": ds["folder"], "eln_data": f"{ds['folder']}/{ds['name']}.eln_data.yaml",
-        "eln_entry": f"{ds['folder']}/{ds['name']}.archive.yaml", "name": ds["name"], "max_file_gb": float(max_gb)})
+    return client.start_action(ACTION_ID, action_input(ds, upload_id, max_gb))
 
 
 # ------------------------------------------------------------------------------------------------ sessions

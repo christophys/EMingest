@@ -44,10 +44,11 @@ def test_app_local_conversion_and_upload(mock, tem_files, tmp_path):
     assert "✔" in app.w_push_status.value, app.w_push_status.value
     up = mock.uploads["U1"]
     f = "tem/STO_session"
-    assert {f"{f}/{n}" for n in KINDS} <= set(up)
+    assert {f"{f}/original_data/{n}" for n in KINDS} <= set(up)         # originals in their subfolder
     for n in ("STO_session.archive.yaml", "STO_session.eln_data.yaml", "STO_session.nxem.archive.yaml",
-              "STO_session.workflow.archive.yaml", "nxem/scan4d.nxs", "nxem/eels.nxs", "nxem/focal.nxs"):
-        assert f"{f}/{n}" in up, n
+              "STO_session.workflow.archive.yaml", "scan4d.nxs", "eels.nxs", "focal.nxs"):
+        assert f"{f}/{n}" in up, n                                        # NXem files: main folder
+    assert not any("/nxem/" in p for p in up)
     eln = yaml.safe_load(up[f"{f}/STO_session.archive.yaml"])["data"]
     assert eln["m_def"].endswith("ELNMeasurement") and "FIB lift-out" in eln["description"]   # core schema
     assert "<svg" in app.w_result.value and "✔ ok" in app.w_result.value
@@ -97,13 +98,15 @@ def test_app_elabftw_import_and_action(mock, elab_server, tem_files, tmp_path):
     assert "✔" in app.w_push_status.value, app.w_push_status.value
     new = [u for u in mock.uploads if u != "U1"][0]
     assert mock.names[new] == "STO EELS" and app.project.w_sel.value == new
-    assert {"tem/elab42/eels.msa", "tem/elab42/notes.txt", "tem/elab42/STO_EELS_session.archive.yaml"} <= \
-        set(mock.uploads[new])
+    assert {"tem/elab42/original_data/eels.msa", "tem/elab42/original_data/notes.txt",
+            "tem/elab42/STO_EELS_session.archive.yaml"} <= set(mock.uploads[new])
     eln = yaml.safe_load(mock.uploads[new]["tem/elab42/STO_EELS_session.archive.yaml"])["data"]
     assert eln["m_def"] == "emingest_nomad.schema_packages.tem.ELNTEMExperiment"
     assert eln["elabftw_entry"].endswith("experiments.php?mode=view&id=42") and eln["sample_info"]["name"] == \
         "STO lamella 12"
     assert started == [{"data": {"upload_id": new, "folder": "tem/elab42",
+                                 "files": ["tem/elab42/original_data/eels.msa", "tem/elab42/original_data/notes.txt"],
+                                 "output_folder": "tem/elab42",
                                  "eln_data": "tem/elab42/STO_EELS_session.eln_data.yaml",
                                  "eln_entry": "tem/elab42/STO_EELS_session.archive.yaml", "name": "STO_EELS_session",
                                  "max_file_gb": 20.0}}]
@@ -182,7 +185,9 @@ def test_entry_points():
     pytest.importorskip("nomad.config")
     from importlib.metadata import entry_points
     eps = {e.name: e for e in entry_points(group="nomad.plugin") if e.value.startswith("emingest")}
-    assert set(eps) == {"emingest_dashboard", "emingest_schema", "emingest_nxem_conversion"}
+    assert set(eps) == {"emingest_dashboard", "emingest_schema", "emingest_nxem_conversion", "emingest_nxem_authors"}
+    from nomad.normalizing import Normalizer
+    assert isinstance(eps["emingest_nxem_authors"].load().load(), Normalizer)
     act = eps["emingest_nxem_conversion"].load()
     a = act.load()
     assert a.workflow.__name__ == "ConversionWorkflow" and len(a.activities) == 4
@@ -241,16 +246,17 @@ def _run(temporal, root, inp):
 
 @pytest.fixture
 def upload(tem_files, tmp_path):
-    """Upload U1 as the dashboard leaves it: data files + ELN + eln_data.yaml in tem/s1 (no conversion)."""
+    """Upload U1 as the dashboard leaves it: ELN + eln_data.yaml in tem/s1, the data files in tem/s1/original_data
+    (no conversion)."""
     from emingest import eln, formats
     root = tmp_path / "uploads"
     d = root / "U1" / "tem" / "s1"
-    d.mkdir(parents=True)
+    (d / "original_data").mkdir(parents=True)
     for n in KINDS:
-        shutil.copy(os.path.join(tem_files, n), d / n)
-    infos = [formats.inspect_file(str(d / n)) for n in sorted(KINDS)]
-    fl = [dict(path="tem/s1/" + i["name"], kind=i["kind"], format=i["format"], shape=i["shape"], size=i["size"])
-          for i in infos]
+        shutil.copy(os.path.join(tem_files, n), d / "original_data" / n)
+    infos = [formats.inspect_file(str(d / "original_data" / n)) for n in sorted(KINDS)]
+    fl = [dict(path="tem/s1/original_data/" + i["name"], kind=i["kind"], format=i["format"], shape=i["shape"],
+               size=i["size"]) for i in infos]
     eln.write_eln(str(d), "s1", full_meta(), fl, prefix="tem/s1")
     return root
 
@@ -259,11 +265,13 @@ def test_action_workflow(temporal, upload):
     from temporalio.client import WorkflowFailureError
 
     from emingest_nomad.workflows.models import ConversionInput
-    res = _run(temporal, upload, ConversionInput(upload_id="U1", user_id="me", folder="tem/s1", max_file_gb=1.0))
+    res = _run(temporal, upload, ConversionInput(upload_id="U1", user_id="me", folder="tem/s1/original_data",
+                                                 max_file_gb=1.0))
     d = upload / "U1" / "tem" / "s1"
     assert res.converted == len(KINDS) - 1 and res.failed == 0, res.message
-    assert sorted(os.listdir(d / "nxem")) == sorted(n.rsplit(".", 1)[0] + ".nxs" for n in KINDS if n != "notes.pdf")
-    assert "tem/s1/s1.workflow.archive.yaml" in res.files and "tem/s1/nxem/scan4d.nxs" in res.files
+    assert sorted(n for n in os.listdir(d) if n.endswith(".nxs")) == \
+        sorted(n.rsplit(".", 1)[0] + ".nxs" for n in KINDS if n != "notes.pdf")       # main folder
+    assert "tem/s1/s1.workflow.archive.yaml" in res.files and "tem/s1/scan4d.nxs" in res.files
     conv = yaml.safe_load((d / "s1.nxem.archive.yaml").read_text())["data"]
     assert conv["eln_entry"] == "../upload/archive/mainfile/tem/s1/s1.archive.yaml#/data"
     assert {c["status"] for c in conv["conversions"]} == {"ok"}
@@ -271,11 +279,11 @@ def test_action_workflow(temporal, upload):
     assert wf["inputs"][0]["name"] == "metadata (ELN)" and any(
         i["section"].endswith("s1.archive.yaml#/data/data_files/0") for i in wf["inputs"])
     import h5py
-    with h5py.File(d / "nxem" / "tilt.nxs") as f:
+    with h5py.File(d / "tilt.nxs") as f:
         assert f["entry1/sample/name"][()] == b"STO lamella"
     assert not (upload / "_work").exists() or not os.listdir(upload / "_work")
     # explicit files, other output folder; no access for other users
-    res = _run(temporal, upload, ConversionInput(upload_id="U1", user_id="me", files=["tem/s1/eels.msa"],
+    res = _run(temporal, upload, ConversionInput(upload_id="U1", user_id="me", files=["tem/s1/original_data/eels.msa"],
                                                  output_folder="nx2", name="eels_only"))
     assert res.converted == 1 and (upload / "U1" / "nx2" / "eels.nxs").exists()
     assert (d / "eels_only.workflow.archive.yaml").exists()

@@ -79,6 +79,12 @@ class NomadClient:
     def me(self):
         return self._req("GET", "/users/me")
 
+    def search_users(self, prefix):
+        """Users of this NOMAD whose name starts with ``prefix``: [dict(user_id, name, first_name, last_name,
+        affiliation)] (GET /users?prefix=...)."""
+        r = self._req("GET", "/users", {"prefix": str(prefix or "").strip()})
+        return [d for d in r.get("data") or [] if isinstance(d, dict)]
+
     def uploads(self, page_size=100):
         """[(upload_id, upload_name, published)] of the user (needs a token)."""
         if not self.token:
@@ -129,6 +135,41 @@ class NomadClient:
         with open(local, "wb") as f:
             f.write(body)
         return local
+
+    def download_to(self, upload_id, path, dest, progress=None, chunk=8 << 20):
+        """Download one raw file of the upload to ``dest`` (streamed, ``progress(done, total)``)."""
+        rel = str(path).strip("/")
+        if ".." in rel.split("/"):
+            raise NomadError("invalid path")
+        hdr = {"Accept": "*/*"}
+        if self.token:
+            hdr["Authorization"] = "Bearer " + self.token
+        q = urllib.parse.urlencode({"ignore_mime_type": "true", "decompress": "false"})
+        req = urllib.request.Request(f"{self.url}/uploads/{self._qp(upload_id)}/raw/{self._qp(rel)}?{q}",
+                                     headers=hdr, method="GET")
+        os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+        tmp = dest + ".part"
+        try:
+            with self.opener(req, timeout=self.timeout) as r, open(tmp, "wb") as f:
+                total = int(r.headers.get("Content-Length") or 0) if hasattr(r, "headers") else 0
+                done = 0
+                while True:
+                    b = r.read(chunk)
+                    if not b:
+                        break
+                    f.write(b)
+                    done += len(b)
+                    if progress:
+                        progress(done, total or done)
+            os.replace(tmp, dest)
+        except urllib.error.HTTPError as ex:
+            raise NomadError(f"download of {rel} failed ({ex.code})") from None
+        except urllib.error.URLError as ex:
+            raise NomadError(f"NOMAD is not reachable ({ex.reason})") from None
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        return dest
 
     # ------------------------------------------------------------------ writing
     def create_upload(self, upload_name=""):

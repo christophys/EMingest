@@ -75,7 +75,12 @@ def stage_conversion(data: ConversionInput) -> StagedConversion:
     be.check_access(data.upload_id, data.user_id)
     uid = data.upload_id
     folder = _safe(data.folder)
-    out_folder = _safe(data.output_folder) if data.output_folder else _join(folder, "nxem")
+    if data.output_folder:
+        out_folder = _safe(data.output_folder)
+    elif posixpath.basename(folder) == "original_data":          # originals in a subfolder: NXem one level up
+        out_folder = posixpath.dirname(folder)
+    else:
+        out_folder = folder
     if data.files:
         files = [_safe(f) for f in data.files]
         missing = [f for f in files if not be.is_file(uid, f)]
@@ -89,9 +94,16 @@ def stage_conversion(data: ConversionInput) -> StagedConversion:
     eln_data = _safe(data.eln_data) if data.eln_data else ""
     if not eln_data:
         cands = [f for f in files if f.lower().endswith(("eln_data.yaml", "eln_data.yml"))]
-        if not cands and data.files:
-            base = posixpath.dirname(files[0])
-            cands = [_join(base, n) for n, f in be.listdir(uid, base) if f and n.lower().endswith("eln_data.yaml")]
+        bases = [posixpath.dirname(files[0])] if data.files and files else [folder]
+        if posixpath.basename(bases[0]) == "original_data":          # ELN files next to the originals folder
+            bases.append(posixpath.dirname(bases[0]))
+        for base in [b for b in bases if b != folder or data.files] + [out_folder]:
+            if cands:
+                break
+            try:
+                cands = [_join(base, n) for n, f in be.listdir(uid, base) if f and n.lower().endswith("eln_data.yaml")]
+            except Exception:  # noqa: BLE001
+                cands = []
         eln_data = sorted(cands)[0] if cands else ""
     elif not be.is_file(uid, eln_data):
         raise ApplicationError(f"{eln_data!r} not found in the upload", non_retryable=True)

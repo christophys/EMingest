@@ -128,6 +128,16 @@ def norm_orcid(s):
     return f"https://orcid.org/{m.group(1)}" if m else ""
 
 
+def split_name(name):
+    """(first names, last name) of a full name ("Last, First" or "First Middle Last")."""
+    name = " ".join(str(name or "").split())
+    if "," in name:
+        last, first = [x.strip() for x in name.split(",", 1)]
+        return first, last
+    parts = name.split(" ")
+    return (" ".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ("", name)
+
+
 def _filled(v):
     return v not in (None, "", [], {}) and not (isinstance(v, str) and not v.strip())
 
@@ -215,6 +225,8 @@ def eln_data(meta):
         d = {k: str(u[k]).strip() for k, _l, _v in USER_FIELDS if _filled(u.get(k))}
         if "orcid" in d:
             d["orcid"] = norm_orcid(d["orcid"]) or d["orcid"]
+        if d and _filled(u.get("nomad_user_id")):
+            d["nomad_user_id"] = str(u["nomad_user_id"]).strip()
         if d:
             users.append(d)
     if users:
@@ -392,9 +404,12 @@ def from_nxem(path):
             g = e[k]
             if isinstance(g, h5py.Group) and g.attrs.get("NX_class") in (b"NXuser", "NXuser"):
                 u = {kk: str(txt(g, kk)) for kk in ("name", "affiliation", "role") if txt(g, kk)}
-                orc = txt(g, "identifier_orcid") or txt(g, "orcid") or txt(g, "identifier")
+                orc = txt(g, "ORCID") or txt(g, "identifier_orcid") or txt(g, "orcid") or txt(g, "identifier")
                 if orc:
                     u["orcid"] = norm_orcid(orc) or str(orc)
+                fid = str(txt(g, "facility_user_id") or "")
+                if fid.startswith("nomad:"):
+                    u["nomad_user_id"] = fid[len("nomad:"):]
                 if u:
                     users.append(u)
         m["users"] = users or [{}]
