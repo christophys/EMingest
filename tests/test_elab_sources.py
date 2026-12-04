@@ -336,3 +336,19 @@ def test_app_eln_session_and_batch(eln, acq, mock, tmp_path, monkeypatch):
     assert any(k.startswith("tem/session_42_") and k.endswith("late.msa") for k in mock.uploads[new])
     assert app.project.w_sel.value == new
     json.dumps(app.get_meta())
+
+
+def test_app_eln_file_already_in_nomad(eln, mock, tmp_path):
+    """Tab 3: an .eln file of the NOMAD project, also in a subfolder (e.g. "original ELN")."""
+    from emingest.app import NOMAD_ELN, App
+    mock.uploads["U1"]["original ELN/team.eln"] = open(eln, "rb").read()
+    app = App(work_dir=str(tmp_path / "w"), server_mode=True, nomad_url=mock.url, token=TOKEN, in_nomad=True)
+    assert app.connect()
+    app.project.w_sel.value = "U1"
+    app._project_changed()
+    app.w_el_src.value = "eln"
+    assert ("in NOMAD: original ELN/team.eln", NOMAD_ELN + "original ELN/team.eln") in app.w_eln_tab1.options
+    app.w_eln_tab1.value = NOMAD_ELN + "original ELN/team.eln"
+    app._eln_open()
+    assert "team.eln" in app.w_eln_info.value and "1 TEM session" in app.w_eln_info.value, app.w_eln_info.value
+    assert app._elab_fetch() and "TEM session #42" in app.w_el_status.value

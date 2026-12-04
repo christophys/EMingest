@@ -273,8 +273,14 @@ def test_drop_files_into_a_folder(mock, tem_files, tmp_path):
     assert mock.uploads["U1"]["tem/new_session/original_data/eels.msa"] == data
     assert app.tree.folder == "tem/new_session" and "tem/new_session/original_data/eels.msa" in app.tree.entries
     assert app.wait_inspected() and app.files["eels.msa"]["nomad_path"] == "tem/new_session/original_data/eels.msa"
-    app.set_meta(full_meta())
+    m = full_meta()
+    m["users"] = [{"name": "Ada Lovelace", "nomad_user_id": "uid-ada"}, {"name": "Me", "nomad_user_id": "u0"},
+                  {"name": "Grace Hopper"}]
+    app.set_meta(m)
     app.w_conv.value = "action"
+    assert app.w_coauthors.value                                # default: users become co-authors of the upload
+    edits = []
+    mock.extra[("POST", "uploads/U1/edit")] = lambda q, b: (edits.append(json.loads(b)), (200, {}))[1]
     started = []
     mock.extra[("POST", "actions/emingest_nomad.actions:emingest_nxem_conversion/start")] = \
         lambda q, b: (started.append(json.loads(b)), (200, {"action_instance_id": "i1"}))[1]
@@ -285,6 +291,12 @@ def test_drop_files_into_a_folder(mock, tem_files, tmp_path):
     d = started[0]["data"]
     assert d["files"] == ["tem/new_session/original_data/eels.msa"] and d["output_folder"] == "tem/new_session"
     assert sum(1 for k in mock.uploads["U1"] if k.endswith("eels.msa")) == 1     # not uploaded twice
+    assert edits == [{"metadata": {"coauthors": {"add": ["uid-ada"]}}}]          # not the main author (u0)
+    assert "co-authors of the project now: Ada Lovelace" in app.w_push_status.value
+    edits.clear()                                               # option off: the upload is not changed
+    app.w_coauthors.value = False
+    app.push()
+    assert "✔" in app.w_push_status.value and edits == []
 
 
 def test_download_when_not_inside_nomad(mock, tmp_path):

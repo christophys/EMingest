@@ -65,6 +65,7 @@ class MockNomad:
                 if len(parts) == 2 and parts[0] == "uploads" and method == "GET":
                     return self._send(200, {"upload_id": parts[1], "data": {
                         "upload_id": parts[1], "process_running": False, "process_status": "SUCCESS", "errors": [],
+                        "main_author": "u0", "coauthors": [],
                         "upload_name": mock.names.get(parts[1], "")}})
                 if len(parts) >= 3 and parts[0] == "uploads":
                     uid, kind, path = parts[1], parts[2], "/".join(parts[3:]).strip("/")

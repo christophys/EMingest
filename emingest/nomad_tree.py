@@ -73,6 +73,7 @@ class UploadTree:
         self.virtual = set()             # folders created here, not yet in NOMAD
         self.folder = ""
         self._quiet = False
+        self.on_load = None              # called after the project was read
         self.on_add = on_add
         self.on_folder = on_folder
         self.drop = drop
@@ -124,6 +125,8 @@ class UploadTree:
                              f"<small>{n} file(s) in the project" + (" (list cut at 5000 entries)" if cut else "")
                              + "</small>")
         self.render()
+        if self.on_load:
+            self.on_load()
         return True
 
     def render(self):

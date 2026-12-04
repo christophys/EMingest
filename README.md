@@ -97,7 +97,8 @@ elabFTW exports a team with `bin/console export:eln <team ID>` (or from the expo
 `.eln` file — an RO-Crate with all experiments, resources, their extra fields, links and attachments. Choose
 **.eln export file** as source and give
 
-* a file added in tab 1, a path on the machine running EMingest, or
+* a file added in tab 1, an `.eln` file **already in the NOMAD project** (in any folder, e.g. `original ELN/`;
+  listed as *in NOMAD: …*, read in place), a path on the machine running EMingest, or
 * a location on another computer, written like for `scp`: `user@host:/var/elabftw/exports/team1.eln`, or a folder
   (`sftp://user@host:2222/exports/` — the newest `.eln` is taken). EMingest connects over SSH (key, agent or
   password, under *SSH access*) and reads the archive in place, transferring only its index, the metadata and
@@ -184,8 +185,9 @@ tem/<session>/
 ```
 
 The users of the data set are the **authors** of these entries (NOMAD's *Authors*: the uploader plus the users —
-linked to their NOMAD accounts where possible); they are not made coauthors of the upload, so they get no
-editing rights.
+linked to their NOMAD accounts where possible). With *also make the users with a NOMAD account co-authors of the
+project* (tab 4, on by default) those users also become **co-authors of the upload**, so they can add and edit
+metadata of their data while it is not published; untick it to list them as authors only.
 
 ---
 

@@ -249,6 +249,20 @@ class NomadClient:
         uid = r.get("upload_id") or (r.get("data") or {}).get("upload_id") or upload_id
         return {"upload_id": uid, "folder": folder, "files": len(items), "gui_url": self.gui_url(uid)}
 
+    def add_coauthors(self, upload_id, user_ids):
+        """Make the NOMAD users ``user_ids`` coauthors of the upload (they may then view and edit it while it is
+        not published).  The main author and existing coauthors are skipped.  Returns the IDs added."""
+        d = self._req("GET", f"/uploads/{self._qp(upload_id)}").get("data") or {}
+        have = {d.get("main_author")} | set(d.get("coauthors") or [])
+        new = []
+        for u in user_ids or []:
+            if u and u not in have and u not in new:
+                new.append(str(u))
+        if new:
+            self._req("POST", f"/uploads/{self._qp(upload_id)}/edit",
+                      data=json.dumps({"metadata": {"coauthors": {"add": new}}}).encode(), ctype="application/json")
+        return new
+
     def upload_state(self, upload_id):
         d = self._req("GET", f"/uploads/{self._qp(upload_id)}").get("data") or {}
         return {"process_running": bool(d.get("process_running")), "process_status": d.get("process_status"),

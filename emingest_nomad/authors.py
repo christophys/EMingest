@@ -5,8 +5,8 @@
 NOMAD derives ``metadata.authors`` from the main author, the coauthors of the upload and ``entry_coauthors``.
 :func:`set_entry_authors` puts the users of the data set into ``entry_coauthors`` of the entry: a person registered
 in this NOMAD (Oasis) as that user (NOMAD user ID from the dashboard's user search, else a unique user of exactly
-that name), anybody else as an :class:`~nomad.datamodel.data.Author` with name and affiliation.  Users are *not*
-added as coauthors of the upload, which would let them edit it.
+that name), anybody else as an :class:`~nomad.datamodel.data.Author` with name and affiliation.  Making users with an
+account coauthors of the upload (edit rights) is done by the dashboard (option in tab 4).
 
 Used by the ELN schema (:class:`~emingest_nomad.schema_packages.tem.ELNTEMExperiment`) and by the normalizer
 :mod:`emingest_nomad.normalizers` for the NXem files (``/ENTRY/userID``: ``name``, ``affiliation``, ``ORCID``,

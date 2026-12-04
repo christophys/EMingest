@@ -11,11 +11,12 @@ Tabs
 2. **Metadata**   the fields of NXem / pynxtools (required ``*``, recommended ``°``), users with ORCID (linked to
                   their NOMAD accounts: the authors of the entries), rich-text
                   description of the experiment and of the sample's history
-3. **elabFTW**    import an experiment or a resource (item) of elabFTW: metadata, main text, linked sample,
-                  attachments
+3. **elabFTW**    import an experiment or a resource (item) of elabFTW (server, or an ``.eln`` export: a path, a
+                  file of tab 1 or one in the NOMAD project): metadata, main text, linked sample, attachments
 4. **NOMAD**      upload the files with ELN entry and ``eln_data.yaml`` into a new or an existing upload (folder);
                   NXem conversion by the NOMAD action (on a worker) or here before uploading; NXem files in the
-                  folder, the original data (optional) in its subfolder ``original_data``
+                  folder, the original data (optional) in its subfolder ``original_data``; users with a NOMAD
+                  account optionally co-authors of the upload
 """
 from __future__ import annotations
 
@@ -46,6 +47,7 @@ from .nomad_tree import UploadTree
 
 ACTION_ID = "emingest_nomad.actions:emingest_nxem_conversion"
 ORIGINALS = "original_data"
+NOMAD_ELN = "nomad:"                          # value prefix of .eln files of the NOMAD project in tab 3
 MARK = {md.REQUIRED: "<span style='color:#c62828' title='required by NXem'>*</span>",
         md.RECOMMENDED: "<span style='color:#ef6c00' title='recommended by NXem'>°</span>",
         md.OPTIONAL: "<span style='color:#bbb'>&nbsp;</span>"}
@@ -149,6 +151,7 @@ class App:
                                          "them to process them without uploading them again)</small>"),
                                   self.tree.box], layout=_L(display="none", margin="6px 0 0 0"))
         rows.append(self.w_tree_box)
+        self.tree.on_load = lambda: hasattr(self, "w_eln_tab1") and self._refresh_eln_choices()
         self.project.on_change = lambda _uid: threading.Thread(target=self._project_changed, daemon=True).start()
         exts = ", ".join(formats.supported_extensions())
         rows.append(W.HTML(f"<small>Any number of files, of any size (transferred in chunks). Other files (notes, "
@@ -943,8 +946,9 @@ class App:
                           W.HBox([lab("API key"), self.w_el_key]), W.HBox([lab(""), self.w_el_verify])])
         # --- .eln file
         self.w_eln_loc = W.Text(placeholder="/path/export.eln  ·  user@host:/var/elabftw/exports/  (folder: the "
-                                            "newest .eln)  ·  or choose a file of tab 1 →", layout=_L(width="560px"))
-        self.w_eln_tab1 = W.Dropdown(options=[("(.eln files of tab 1)", "")], layout=_L(width="250px"))
+                                            "newest .eln)  ·  or choose a file of tab 1 / NOMAD →",
+                                layout=_L(width="500px"))
+        self.w_eln_tab1 = W.Dropdown(options=[("(.eln files of tab 1 / in NOMAD)", "")], layout=_L(width="320px"))
         b_open = W.Button(description="open", icon="folder-open", layout=_L(width="90px"))
         b_open.on_click(lambda _: threading.Thread(target=self._eln_open, daemon=True).start())
         self.w_eln_filter = W.ToggleButtons(options=[("TEM sessions", "sessions"), ("experiments", "experiments"),
@@ -1049,9 +1053,18 @@ class App:
             self._refresh_eln_choices()
 
     def _refresh_eln_choices(self):
+        """.eln files of tab 1 and of the chosen NOMAD project (in any of its folders, e.g. "original ELN")."""
         with self.lock:
             opts = [(n, n) for n in self.files if n.lower().endswith(".eln")]
-        self.w_eln_tab1.options = [("(.eln files of tab 1)", "")] + opts
+        have = {f.get("nomad_path") for f in self.files.values() if f["name"].lower().endswith(".eln")}
+        tree = getattr(self, "tree", None)
+        if tree is not None and tree.upload_id:
+            opts += [(f"in NOMAD: {p}", NOMAD_ELN + p) for p, (is_file, _s) in sorted(tree.entries.items())
+                     if is_file and p.lower().endswith(".eln") and p not in have]
+        cur = self.w_eln_tab1.value
+        self.w_eln_tab1.options = [("(.eln files of tab 1 / in NOMAD)", "")] + opts
+        if cur in [v for _l, v in opts]:
+            self.w_eln_tab1.value = cur
 
     def _ssh_kw(self):
         kw = {}
@@ -1089,8 +1102,13 @@ class App:
             if getattr(self, "_eln_loc", None):
                 self._eln_loc.close()
                 self._eln_loc = None
-            if self.w_eln_tab1.value:
-                arch = ElnArchive(self.files[self.w_eln_tab1.value]["path"], name=self.w_eln_tab1.value)
+            v = self.w_eln_tab1.value
+            if v and v.startswith(NOMAD_ELN):
+                path = v[len(NOMAD_ELN):]
+                local = self._nomad_local(self.tree.upload_id, path)
+                arch = ElnArchive(local, name=posixpath.basename(path))
+            elif v:
+                arch = ElnArchive(self.files[v]["path"], name=v)
             else:
                 arch, self._eln_loc = open_eln(self.w_eln_loc.value, dest_dir=self.work_dir,
                                                allowed_local_roots=self._local_roots(), **self._ssh_kw())
@@ -1364,6 +1382,10 @@ class App:
                                  style={"description_width": "initial"})
         self.w_orig_name = W.Text(value=ORIGINALS, placeholder=ORIGINALS, layout=_L(width="180px"))
         self.w_orig_note = W.HTML()
+        self.w_coauthors = W.Checkbox(value=True, indent=False, style={"description_width": "initial"},
+                                      layout=_L(width="auto"),
+                                      description="also make the users with a NOMAD account (tab 2) co-authors of "
+                                                  "the project, so that they can add and edit metadata")
         self.w_schema = W.Checkbox(value=self.in_nomad, indent=False, style={"description_width": "initial"},
                                    description="ELN with the emingest schema (needs the plugin on that NOMAD; "
                                                "otherwise NOMAD's basic ELNMeasurement)", layout=_L(width="auto"))
@@ -1385,6 +1407,7 @@ class App:
                      W.HBox([lab("folder"), self.w_folder]), W.HBox([lab("name"), self.w_name]),
                      W.HBox([lab("original data"), self.w_orig, self.w_orig_name, self.w_orig_note]),
                      W.HBox([lab("ELN"), self.w_schema]),
+                     W.HBox([lab("authors"), self.w_coauthors]),
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
                      W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push]), self.w_push_status,
@@ -1553,6 +1576,8 @@ class App:
                f"<code>{html.escape(uid)}</code> ({html.escape(str(st.get('process_status')))}) {link}")
         if st.get("errors"):
             msg += f"<br><span style='color:#b26a00'>NOMAD: {html.escape('; '.join(map(str, st['errors'][:3])))}</span>"
+        if self.w_coauthors.value:
+            msg += self._add_coauthors(uid, p["meta"])
         self.w_push_status.value = msg
         self._list_uploads()
         if conv == "action":
@@ -1567,6 +1592,23 @@ class App:
             self.last_instance = iid
             self.w_result.value = f"<i>NXem conversion action started ({html.escape(str(iid))}) …</i>"
             self._poll_action(iid)
+
+    def _add_coauthors(self, uid, meta):
+        """Users of the data set with a NOMAD account -> coauthors of the upload.  Returns a note for the status."""
+        ids = [u.get("nomad_user_id") for u in meta.get("users") or [] if u.get("nomad_user_id")]
+        if not ids:
+            return ""
+        try:
+            new = self.client.add_coauthors(uid, ids)
+            if new:
+                self.client.wait_processed(uid, timeout=600)
+        except NomadError as e:
+            return (f"<br><span style='color:#b26a00'>the users could not be made co-authors of the project "
+                    f"({html.escape(str(e))[:200]})</span>")
+        if not new:
+            return ""
+        names = [u.get("name") or u["nomad_user_id"] for u in meta["users"] if u.get("nomad_user_id") in new]
+        return f"<br><small>co-authors of the project now: {html.escape(', '.join(names))}</small>"
 
     def _poll_action(self, iid, every=5, timeout=24 * 3600):
         t0 = time.time()

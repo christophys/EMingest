@@ -87,7 +87,8 @@ NOMAD's *Authors* of an entry are its main author, the coauthors of the upload a
 EMingest puts the users of the data set into `entry_coauthors` — of the ELN entry (schema) and of every NXem entry
 (normalizer `nxem_authors`, which reads `/ENTRY/userID`): a user with a NOMAD account (linked in tab 2, or the only
 user of this NOMAD with exactly that name) as that user, everybody else as an `Author` with name and affiliation.
-The users are not added as coauthors of the upload (that would give them write access). In the NXem files the
+Users with a NOMAD account are also made coauthors of the upload (`POST /uploads/{id}/edit`, coauthors add; option
+in tab 4, on by default), so they can add and edit metadata while the upload is not published. In the NXem files the
 ORCID is the NXuser field `ORCID` and the account `facility_user_id = nomad:<user ID>`; EMingest no longer writes
 `identifierNAME` for users, because pynxtools makes a separate "identifier" entry (`…userID_identifier…`) from
 each of them. (Sample identifiers are still written as `identifierNAME`, so all files of a sample point to one
