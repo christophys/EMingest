@@ -304,18 +304,54 @@ def add_extra_metadata(template, eln):
         template[f"{base}/name"] = str(ins.get("model") or ins.get("vendor") or "electron microscope")
 
 
+def file_eln(eln_path, data):
+    """``eln_data.yaml`` for this group of files: if a data file has its own acquisition metadata (OME-TIFF header),
+    they replace those of the data set (start time, sample name, microscope; see
+    :func:`emingest.metadata.file_overrides`).  Returns (path to use, temporary file to delete or None)."""
+    from . import metadata as md
+    from . import ome
+    hints = {}
+    for f in data:
+        hints = ome.hints(ome.read(f))
+        if hints:
+            break
+    if not hints:
+        return eln_path, None
+    with open(eln_path, encoding="utf-8") as fh:
+        eln = yaml.safe_load(fh) or {}
+    new, done = md.file_overrides(eln, hints)
+    if not done:
+        return eln_path, None
+    import tempfile
+    fd, path = tempfile.mkstemp(suffix=".eln_data.yaml", prefix="file_")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        yaml.safe_dump(new, fh, sort_keys=False, allow_unicode=True)
+    print(f"tem reader: metadata of {os.path.basename(data[0])} replace the data set's: {', '.join(done)}")
+    return path, path
+
+
 class TEMReader(BaseReader):
     """See module docstring."""
 
     supported_nxdls = ["NXem"]
 
     def read(self, template=None, file_paths=(), objects=None):
-        from pynxtools_em.reader import EMReader
-
         files = tuple(str(f) for f in file_paths or ())
         elns = [f for f in files if f.lower().endswith(("eln_data.yaml", "eln_data.yml"))]
         data = [f for f in files if f not in elns and not f.lower().endswith((".yaml", ".yml"))]
         em_data = [f for f in data if formats.pynxtools_em_accepts(f)]
+        tmp_eln = None
+        if elns:                                        # metadata of the file itself (OME header) win
+            elns[0], tmp_eln = file_eln(elns[0], data)
+        try:
+            return self._read(template, elns, data, em_data)
+        finally:
+            if tmp_eln and os.path.isfile(tmp_eln):
+                os.remove(tmp_eln)
+
+    def _read(self, template, elns, data, em_data):
+        from pynxtools_em.reader import EMReader
+
         out = None
         if em_data and len(em_data) == len(data) and not any(nion.is_nion(f) for f in data):
             try:

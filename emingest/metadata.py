@@ -260,6 +260,49 @@ def eln_data(meta):
     return out
 
 
+def file_overrides(eln, hints):
+    """``eln_data`` (dict, see :func:`eln_data`) of one data file: the metadata stored in the file itself (e.g. its
+    OME header, see :func:`emingest.ome.hints`) replace those set for all files of the data set -- start time,
+    sample name, microscope (vendor, model, type, high tension, detectors); the operator is added to the users.
+    Returns a new dict and the list of the replaced keys."""
+    out = copy.deepcopy(eln or {})
+    done = []
+
+    def put(sec, key, val):
+        if val in (None, "", []):
+            return
+        d = out.setdefault(sec, {})
+        if d.get(key) != val:
+            d[key] = val
+            done.append(f"{sec}/{key}")
+    h = hints or {}
+    start = to_iso(h.get("date")) if h.get("date") else ""
+    if start:
+        put("entry", "start_time", start)
+        end = (out.get("entry") or {}).get("end_time")
+        if end and to_iso(end) < start:                 # the data set's end lies before this file: not its end
+            out["entry"].pop("end_time", None)
+    put("sample", "name", str(h["specimen"]) if h.get("specimen") else None)
+    put("instrument", "vendor", str(h["vendor"]) if h.get("vendor") else None)
+    put("instrument", "model", str(h["microscope"]) if h.get("microscope") else None)
+    put("instrument", "type", str(h["instrument_type"]) if h.get("instrument_type") else None)
+    if h.get("voltage_kV"):
+        put("instrument", "voltage", {"value": float(h["voltage_kV"]), "unit": "kV"})
+    if h.get("detector"):
+        put("instrument", "detectors", [str(h["detector"])])
+    if h.get("operator"):
+        names = {str(u.get("name") or "").strip().lower() for u in out.get("user") or [] if isinstance(u, dict)}
+        if str(h["operator"]).strip().lower() not in names:
+            u = {"name": str(h["operator"]), "role": "operator"}
+            if h.get("operator_email"):
+                u["email"] = str(h["operator_email"])
+            if h.get("operator_affiliation"):
+                u["affiliation"] = str(h["operator_affiliation"])
+            out.setdefault("user", []).append(u)
+            done.append("user")
+    return out, done
+
+
 def write_eln_data(meta, path):
     with open(path, "w", encoding="utf-8") as f:
         yaml.safe_dump(eln_data(meta), f, sort_keys=False, allow_unicode=True)

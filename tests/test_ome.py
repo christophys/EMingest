@@ -71,3 +71,38 @@ def test_convert_calibrated(ome_tif, tmp_path):
         assert g["real"].shape == (48, 64) and g["axis_i"].attrs["units"] == "nm"
         assert abs(g["axis_i"][1] - 4.18787) < 1e-4 and g["axis_j"].shape == (48,)
         assert b"OME" in f["entry1/measurement/event1/image1/process/input/context"][()]
+
+
+def test_each_file_keeps_its_own_metadata(tmp_path):
+    """Several OME-TIFFs in one data set: the form holds one start time and sample name for all; each NXem file
+    gets those of its own header (and the shared ones where the header has nothing)."""
+    tifffile = pytest.importorskip("tifffile")
+    paths = []
+    for k, (date, spec) in enumerate((("2026-11-06T12:05:27", "Os80_IIb"), ("2026-11-07T09:30:00", "Os81_Ia"))):
+        a = np.zeros((53, 64), np.uint8)
+        p = tmp_path / f"img{k}.tif"
+        tifffile.imwrite(p, a, metadata=None, description=OME_XML.replace("2026-11-06T12:05:27", date)
+                         .replace("<Description>Os80_IIb", f"<Description>{spec}"))
+        paths.append(str(p))
+    m = full_meta()
+    m["entry"]["start_time"], m["entry"]["end_time"] = "2026-11-06T08:00:00+01:00", "2026-11-06T18:00:00+01:00"
+    ed = md.write_eln_data(m, str(tmp_path / "s.eln_data.yaml"))
+    res = convert.convert_all(paths, ed, str(tmp_path / "nx"), isolate=False)
+    assert [r["status"] for r in res] == ["ok", "ok"], [r["message"] for r in res]
+    got = []
+    for r in res:
+        with h5py.File(r["output"]) as f:
+            e = f["entry1"]
+            got.append((e["start_time"][()].decode(), "end_time" in e, e["sample/name"][()].decode(),
+                        e["measurement/instrument/fabrication/model"][()].decode(),
+                        float(e["measurement/instrument/ebeam_column/electron_source/voltage"][()]),
+                        e["sample/identifier_sample"][()].decode()))
+    assert got == [("2026-11-06T12:05:27+01:00", True, "Os80_IIb", "ZEISS906", 80.0, "S-12"),
+                   ("2026-11-07T09:30:00+01:00", False, "Os81_Ia", "ZEISS906", 80.0, "S-12")], got
+    assert open(ed).read() == yaml_text(m)                       # the data set's eln_data.yaml is unchanged
+    assert not list(tmp_path.glob("**/file_*.eln_data.yaml"))
+
+
+def yaml_text(m):
+    import yaml
+    return yaml.safe_dump(md.eln_data(m), sort_keys=False, allow_unicode=True)
