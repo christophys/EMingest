@@ -244,7 +244,10 @@ TIFFs with an OME-XML header (`ImageDescription`) are read with rosettasciio and
 * **per file**: the form holds one set of metadata for all files of the data set, but each NXem file gets the
   values of its own header — start time, sample name, microscope (vendor, model, type, HV, detector) and the
   operator — so a series of images from different days or specimens keeps them apart. Everything the header
-  does not contain (project, sample IDs, formula, description …) comes from the form.
+  does not contain (project, sample IDs, formula, description …) comes from the form;
+* **the operator** of the header (often only initials, e.g. `ST`) can be completed in the form (e.g. *Sara Timm*
+  with ORCID): the user stays linked to the operator of the file and is neither replaced nor added a second time
+  (also when a user with these initials is typed in by hand); an image of another operator adds that operator.
 
 Dates without a time zone (most microscopes) are taken as local time of `EMINGEST_TIMEZONE` (default
 `Europe/Berlin`; the server's containers run in UTC).

@@ -150,6 +150,28 @@ def split_name(name):
     return (" ".join(parts[:-1]), parts[-1]) if len(parts) > 1 else ("", name)
 
 
+def initials(name):
+    """'Sara Timm' -> 'ST', 'Timm, Sara' -> 'ST'."""
+    first, last = split_name(name)
+    return "".join(p[0] for p in (first.split() + [last]) if p).upper()
+
+
+def same_person(operator, user):
+    """Is ``operator`` (the user name in a data file, e.g. 'ST' from an OME header) the person ``user`` (dict of
+    the form / eln_data)?  Yes if the user was taken from such a file (``source_operator``, kept when the name is
+    changed to e.g. 'Sara Timm'), has that name, or -- for initials like 'ST' -- has those initials."""
+    op = " ".join(str(operator or "").split()).lower()
+    if not op or not isinstance(user, dict):
+        return False
+    if str(user.get("source_operator") or "").strip().lower() == op:
+        return True
+    name = " ".join(str(user.get("name") or "").split())
+    if name.lower() == op:
+        return True
+    raw = str(operator).strip()
+    return bool(re.fullmatch(r"[A-Z]{2,4}", raw)) and len(name.split()) > 1 and initials(name) == raw
+
+
 def _filled(v):
     return v not in (None, "", [], {}) and not (isinstance(v, str) and not v.strip())
 
@@ -239,6 +261,8 @@ def eln_data(meta):
             d["orcid"] = norm_orcid(d["orcid"]) or d["orcid"]
         if d and _filled(u.get("nomad_user_id")):
             d["nomad_user_id"] = str(u["nomad_user_id"]).strip()
+        if d and _filled(u.get("source_operator")):
+            d["source_operator"] = str(u["source_operator"]).strip()
         if d:
             users.append(d)
     if users:
@@ -290,9 +314,8 @@ def file_overrides(eln, hints):
         put("instrument", "voltage", {"value": float(h["voltage_kV"]), "unit": "kV"})
     if h.get("detector"):
         put("instrument", "detectors", [str(h["detector"])])
-    if h.get("operator"):
-        names = {str(u.get("name") or "").strip().lower() for u in out.get("user") or [] if isinstance(u, dict)}
-        if str(h["operator"]).strip().lower() not in names:
+    if h.get("operator"):                               # unless given already (e.g. 'ST' as 'Sara Timm' + ORCID)
+        if not any(same_person(h["operator"], x) for x in out.get("user") or []):
             u = {"name": str(h["operator"]), "role": "operator"}
             if h.get("operator_email"):
                 u["email"] = str(h["operator_email"])
@@ -322,6 +345,8 @@ def merge(meta, other, overwrite=False):
     have = {(u.get("name") or "").strip().lower() for u in out.get("users") or []}
     out["users"] = [u for u in out.get("users") or [] if any(_filled(x) for x in u.values())]
     for u in other.get("users") or []:
+        if u.get("source_operator") and any(same_person(u["source_operator"], x) for x in out["users"]):
+            continue                            # the operator of a file, already given (perhaps with full name)
         if (u.get("name") or "").strip().lower() not in have and any(_filled(x) for x in u.values()):
             out["users"].append(dict(u))
     out["users"] = out["users"] or [{}]
@@ -354,9 +379,8 @@ def from_file_hints(infos):
         if h.get("specimen") and "name" not in m.setdefault("sample", {}):      # OME: Image/Description
             m["sample"]["name"] = str(h["specimen"])
         if h.get("operator"):                                                 # OME: Experimenter
-            names = {(u.get("name") or "").lower() for u in m.setdefault("users", [])}
-            if str(h["operator"]).lower() not in names:
-                u = {"name": str(h["operator"]), "role": "operator"}
+            if not any(same_person(h["operator"], x) for x in m.setdefault("users", [])):
+                u = {"name": str(h["operator"]), "role": "operator", "source_operator": str(h["operator"])}
                 if h.get("operator_email"):
                     u["email"] = str(h["operator_email"])
                 if h.get("operator_affiliation"):

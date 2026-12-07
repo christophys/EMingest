@@ -737,8 +737,9 @@ class App:
         row = W.VBox([W.HBox(list(ws.values()) + [b_find, w_link, rm]), w_pick])
         entry = {"row": row, "w": ws, "link": w_link, "pick": w_pick,
                  "extra": {k: u.get(k) for k, _l, _v in md.USER_FIELDS[5:] if u.get(k)}}
-        if u.get("nomad_user_id"):
-            entry["extra"]["nomad_user_id"] = str(u["nomad_user_id"])
+        for k in ("nomad_user_id", "source_operator"):          # kept when the name etc. are edited
+            if u.get(k):
+                entry["extra"][k] = str(u[k])
         self._user_rows.append(entry)
         self._show_link(entry)
 

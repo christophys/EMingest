@@ -59,7 +59,7 @@ def test_inspect_and_form(ome_tif):
     assert m["instrument"]["voltage_kV"] == 80 and m["instrument"]["type"] == "tem"
     assert "CCD" in m["instrument"]["detectors"] and m["sample"]["name"] == "Os80_IIb"
     assert m["entry"]["start_time"].startswith("2026-11-06T12:05:27")
-    assert m["users"] == [{"name": "ST", "role": "operator"}]
+    assert m["users"] == [{"name": "ST", "role": "operator", "source_operator": "ST"}]
 
 
 def test_convert_calibrated(ome_tif, tmp_path):
@@ -106,3 +106,33 @@ def test_each_file_keeps_its_own_metadata(tmp_path):
 def yaml_text(m):
     import yaml
     return yaml.safe_dump(md.eln_data(m), sort_keys=False, allow_unicode=True)
+
+
+def test_operator_given_in_full_is_not_added_again(ome_tif, tmp_path):
+    """The operator 'ST' of the header, completed in the form to 'Sara Timm' with ORCID, stays one user: neither
+    re-applying the file hints nor the conversion adds 'ST' again; another operator in a file is added."""
+    i = formats.inspect_file(ome_tif)
+    m = md.merge(md.empty(), md.from_file_hints([i]))
+    assert m["users"] == [{"name": "ST", "role": "operator", "source_operator": "ST"}]
+    m["users"][0].update(name="Sara Timm", orcid="0000-0002-1825-0097")        # edited in tab 2
+    m2 = md.merge(m, md.from_file_hints([i]))                                 # e.g. after adding more files
+    assert [u["name"] for u in m2["users"]] == ["Sara Timm"]
+    eln = md.eln_data(m2)
+    assert eln["user"][0]["source_operator"] == "ST"
+    new, done = md.file_overrides(eln, ome.hints(ome.read(ome_tif)))
+    assert [u["name"] for u in new["user"]] == ["Sara Timm"] and "user" not in done
+    # typed by hand (no link to the file): recognised by the initials
+    assert md.same_person("ST", {"name": "Sara Timm"}) and not md.same_person("ST", {"name": "Stefan Meier"})
+    # a file of another operator: added
+    new, done = md.file_overrides(eln, dict(ome.hints(ome.read(ome_tif)), operator="KL"))
+    assert [u["name"] for u in new["user"]] == ["Sara Timm", "KL"] and "user" in done
+    # in the NXem file: one user with full name and ORCID
+    full = full_meta()
+    full["users"] = [dict(m2["users"][0])]
+    ed = md.write_eln_data(full, str(tmp_path / "s.eln_data.yaml"))
+    r = convert.convert_group([ome_tif], ed, str(tmp_path / "o.nxs"), isolate=False)
+    assert r["status"] == "ok", r["log"][-1500:]
+    with h5py.File(tmp_path / "o.nxs") as f:
+        users = [k for k in f["entry1"] if k.startswith("user")]
+        assert users == ["user1"] and f["entry1/user1/name"][()] == b"Sara Timm"
+        assert f["entry1/user1/ORCID"][()] == b"https://orcid.org/0000-0002-1825-0097"
