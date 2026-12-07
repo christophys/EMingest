@@ -19,7 +19,7 @@ import importlib
 import os
 import re
 
-from . import nion
+from . import nion, ome
 
 KINDS = ["image", "diffraction pattern", "spectrum", "image series", "focal series", "tilt series",
          "diffraction series", "4D-STEM", "spectrum image", "line scan", "hologram", "other"]
@@ -175,6 +175,10 @@ def read_signals(path, lazy=True):
                 sigs = mod.file_reader(path)
             sigs = [s for s in (sigs or []) if isinstance(s, dict) and "data" in s]
             if sigs:
+                omx = ome.read(path)                     # OME-TIFF: calibration, data bar, acquisition metadata
+                if omx:
+                    for s in sigs:
+                        s["ome_cut"] = ome.apply(s, omx)
                 return p["name"], sigs
         except Exception as e:  # noqa: BLE001
             errs.append(f"{p['name']}: {e}")
@@ -243,6 +247,9 @@ def inspect_file(path, max_eager_mb=200):
                     title=str((md.get("General") or {}).get("title") or ""),
                     signal_type=str((md.get("Signal") or {}).get("signal_type") or ""),
                     metadata=_instrument_hints(md))
+        if s.get("ome"):
+            info["metadata"].update({k: v for k, v in ome.hints(s["ome"]).items() if k not in info["metadata"]})
+            info["note"] = ome.note(s["ome"]) + (", data bar removed" if s.get("ome_cut") else "")
         if len(sigs) > 1:
             info["note"] = f"{len(sigs)} signals: " + ", ".join(f"{k} {tuple(_shape(x))}" for k, x in zip(kinds, sigs))
         if not lazy and info["size"] > 50e6:

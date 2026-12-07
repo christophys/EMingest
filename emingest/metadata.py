@@ -32,6 +32,7 @@ as it is and to NXem as plain text.
 from __future__ import annotations
 
 import copy
+import os
 import datetime as dt
 import re
 
@@ -116,8 +117,19 @@ def to_iso(v, end_of_day=False):
         if d is None:
             return ""
     if d.tzinfo is None:
-        d = d.astimezone()
+        d = d.replace(tzinfo=local_tz())
     return d.replace(microsecond=0).isoformat()
+
+
+def local_tz():
+    """Time zone of dates without one (microscopes write local time): EMINGEST_TIMEZONE (default Europe/Berlin;
+    the containers of the server run in UTC), else the time zone of this computer."""
+    name = os.environ.get("EMINGEST_TIMEZONE", "Europe/Berlin")
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:  # noqa: BLE001
+        return dt.datetime.now().astimezone().tzinfo
 
 
 ORCID_RE = re.compile(r"(\d{4}-\d{4}-\d{4}-\d{3}[\dX])")
@@ -275,7 +287,8 @@ def merge(meta, other, overwrite=False):
 
 
 def from_file_hints(infos):
-    """Metadata found in the data files (rosettasciio, Nion JSON): high tension, microscope, detector, date."""
+    """Metadata found in the data files (rosettasciio, Nion JSON, OME-TIFF header): high tension, microscope,
+    detector, date; from OME also instrument type, sample name (specimen) and the operator as user."""
     m = {"entry": {}, "instrument": {}}
     dates = sorted(i["metadata"]["date"] for i in infos if (i.get("metadata") or {}).get("date"))
     if dates:
@@ -293,6 +306,19 @@ def from_file_hints(infos):
             m["instrument"]["vendor"] = str(h["vendor"])
         if h.get("detector") and "detectors" not in m["instrument"]:
             m["instrument"]["detectors"] = str(h["detector"])
+        if h.get("instrument_type") and "type" not in m["instrument"]:
+            m["instrument"]["type"] = str(h["instrument_type"])
+        if h.get("specimen") and "name" not in m.setdefault("sample", {}):      # OME: Image/Description
+            m["sample"]["name"] = str(h["specimen"])
+        if h.get("operator"):                                                 # OME: Experimenter
+            names = {(u.get("name") or "").lower() for u in m.setdefault("users", [])}
+            if str(h["operator"]).lower() not in names:
+                u = {"name": str(h["operator"]), "role": "operator"}
+                if h.get("operator_email"):
+                    u["email"] = str(h["operator_email"])
+                if h.get("operator_affiliation"):
+                    u["affiliation"] = str(h["operator_affiliation"])
+                m["users"].append(u)
     return m
 
 

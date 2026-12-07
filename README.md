@@ -8,7 +8,8 @@ EMingest is a NOMAD plugin (dashboard + action + ELN schema) and a small Python 
 1. **upload** any number of files of any size — images, diffraction patterns, EELS/EDS spectra, focal series,
    tilt series, 4D-STEM data sets, spectrum images … — in every format that
    [rosettasciio](https://hyperspy.org/rosettasciio/) or [pynxtools-em](https://github.com/FAIRmat-NFDI/pynxtools-em)
-   can read, and **Nion Swift exports** (`.npy` + `.json`, or both in a `.zip`);
+   can read, **Nion Swift exports** (`.npy` + `.json`, or both in a `.zip`) and **OME-TIFFs** (e.g. TRS ImageSP on
+   a Zeiss EM 906: calibrated, data bar removed, header metadata into the form);
 2. **describe** them in a form that follows the NeXus **NXem** application definition, with rich-text fields for
    the experiment and the history of the sample — or **import** all of that from **elabFTW**: from a running
    server or from its `.eln` export (also on another computer, over SSH), including **TEM sessions** that link
@@ -229,6 +230,21 @@ both files of the same name together, or a `<name>.zip` that contains them (read
   by row, also out of a zip, so multi-GB 4D-STEM scans convert with little memory. The `.json` itself is uploaded
   next to the data.
 
+### OME-TIFF (e.g. TRS ImageSP, Zeiss EM 906)
+
+TIFFs with an OME-XML header (`ImageDescription`) are read with rosettasciio and completed from the header:
+
+* **calibration** from `PhysicalSizeX/Y` (with unit) — the NXem image has its axes in nm instead of pixels;
+* the **data bar** that ImageSP appends below the image (operator, date, specimen, magnification, HV, scale bar)
+  is cut off (`SizeX` x `SizeY` of the header);
+* the **form** (tab 2) is pre-filled: start time (`AcquisitionDate`, local time, see `EMINGEST_TIMEZONE`), vendor
+  and model (`Microscope`), high tension (`Detector Voltage`) and instrument type, detector (manufacturer, model,
+  type), sample name (`Image/Description`, the specimen) and the operator (`Experimenter`) as user with role
+  *operator*; the file table shows magnification, HV and pixel size.
+
+Dates without a time zone (most microscopes) are taken as local time of `EMINGEST_TIMEZONE` (default
+`Europe/Berlin`; the server's containers run in UTC).
+
 ## Install
 
 **In NOMAD (nomad-distro-dev):**
@@ -277,6 +293,7 @@ pip install "emingest[formats,remote] @ git+https://github.com/christophys/EMing
 |---|---|
 | `emingest/formats.py` | format and kind of a file, grouping of sidecar files (`.mdoc`, `.hdr`, `.json` …) |
 | `emingest/nion.py` | Nion Swift exports (`.npy` + `.json`, `.zip`): metadata, lossless types, streaming |
+| `emingest/ome.py` | OME-XML header of TIFFs: calibration, data bar, acquisition metadata |
 | `emingest/metadata.py` | the form's fields (NXem required / recommended), checks, `eln_data.yaml` |
 | `emingest/richtext.py` | rich-text editor widget, HTML sanitising, HTML → text |
 | `emingest/elabftw.py` | elabFTW API v2 client and mapping to the form |

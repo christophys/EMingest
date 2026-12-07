@@ -154,8 +154,10 @@ def write_signal(template, signal, event, source, checksum, kind="", plugin="", 
     template[f"{src_grp}/PROCESS[process]/input/checksum"] = checksum
     template[f"{src_grp}/PROCESS[process]/input/algorithm"] = "sha256"
     template[f"{src_grp}/PROCESS[process]/input/type"] = "file"
-    template[f"{src_grp}/PROCESS[process]/input/context"] = f"read with rosettasciio ({plugin})" if plugin else \
-        "read with rosettasciio"
+    ctx = f"read with rosettasciio ({plugin})" if plugin else "read with rosettasciio"
+    if signal.get("ome"):
+        ctx += ", calibrated from the OME header"
+    template[f"{src_grp}/PROCESS[process]/input/context"] = ctx
     # required by NXem: the detector of the form, else "unknown"
     template[f"{src_grp}/PROCESS[process]/detector_identifier"] = detector or "unknown"
     template[f"{grp}/title"] = f"{title}" + (f" ({kind})" if kind else "")
