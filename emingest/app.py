@@ -320,7 +320,9 @@ class App:
                                      or folder.split("/")[-1])
                 self.project.refresh(select=uid)
             self.w_up_progress.value = f"<span style='color:#1565c0'>⬆ into NOMAD: {html.escape(target)} …</span>"
-            self.client.upload(items, upload_id=uid, folder=target, tmp_dir=self.work_dir)
+            self.client.upload(items, upload_id=uid, folder=target, tmp_dir=self.work_dir,
+                               status=lambda t: setattr(self.w_up_progress, "value",
+                                                        f"<span style='color:#b26a00'>⏳ {html.escape(t)}</span>"))
             self.client.wait_processed(uid, timeout=1800)
         except (NomadError, ProjectError, OSError, ValueError) as e:
             self.w_up_progress.value = _ok(f"upload failed: {e}", False)
@@ -1566,7 +1568,9 @@ class App:
             except ProjectError as e:
                 raise ValueError(str(e)) from None
             self.project.refresh(select=uid)
-        r = self.client.upload(p["items"], upload_id=uid, folder=p["folder"], progress=prog, tmp_dir=self.work_dir)
+        r = self.client.upload(p["items"], upload_id=uid, folder=p["folder"], progress=prog, tmp_dir=self.work_dir,
+                               status=lambda t: setattr(self.w_push_status, "value",
+                                                        f"<span style='color:#b26a00'>⏳ {html.escape(t)}</span>"))
         uid = r["upload_id"]
         shutil.rmtree(p["out"], ignore_errors=True)
         self.w_push_status.value = "<i>NOMAD is processing the upload …</i>"

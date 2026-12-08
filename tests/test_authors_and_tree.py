@@ -306,3 +306,27 @@ def test_download_when_not_inside_nomad(mock, tmp_path):
     p = c.download_to("U1", "a/b c.txt", str(tmp_path / "x" / "b c.txt"), progress=lambda d, t: seen.append(d),
                       chunk=4096)
     assert open(p, "rb").read() == b"0123456789" * 1000 and seen[-1] == 10000 and len(seen) == 3
+
+
+def test_upload_waits_while_nomad_processes_the_project(mock, tmp_path, monkeypatch):
+    """"The upload is currently blocked by another process" (400): NOMAD still processes the project (last upload,
+    conversion action, coauthor change). The files are sent once it is idle; a refusal is retried."""
+    from emingest import nomad, nomad_project
+    monkeypatch.setattr(nomad, "POLL", 0.05)
+    monkeypatch.setattr(nomad_project, "POLL", 0.05)
+    f = tmp_path / "a.txt"
+    f.write_text("x")
+    c = NomadClient(mock.url, TOKEN)
+    seen = []
+    mock.busy["U1"], mock.blocked["U1"] = 3, 1
+    r = c.upload([str(f)], upload_id="U1", folder="d", status=seen.append)
+    assert r["upload_id"] == "U1" and mock.uploads["U1"]["d/a.txt"] == b"x"
+    assert any("still processing" in s for s in seen) and any("trying again" in s for s in seen)
+    mock.busy["U1"], mock.blocked["U1"] = 2, 1                  # the same in the shared project picker
+    seen.clear()
+    nomad_project.put_files(mock.url, TOKEN, [str(f)], "U1", "e", status=seen.append)
+    assert mock.uploads["U1"]["e/a.txt"] == b"x" and len(seen) >= 2
+    mock.blocked["U1"] = 10 ** 6                                # still blocked after the waiting time: reported
+    monkeypatch.setattr(nomad, "WAIT_IDLE", 0.2)
+    with pytest.raises(nomad.NomadError, match="blocked by another process"):
+        c.upload([str(f)], upload_id="U1", folder="d")

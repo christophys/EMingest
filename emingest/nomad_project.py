@@ -127,7 +127,32 @@ def create_project(url, token, name):
     return uid
 
 
-def put_files(url, token, files, upload_id, folder="", progress=None, tmp_dir=None, timeout=3600, chunk=4 << 20):
+BLOCKED = "blocked by another process"      # NOMAD (400) while an upload is being processed
+WAIT_IDLE = float(os.environ.get("EMINGEST_WAIT_PROCESSING_S", "1800"))
+POLL = 5.0
+
+
+def wait_idle(url, token, upload_id, timeout=WAIT_IDLE, poll=None, status=None):
+    """Wait until NOMAD does not process the upload any more (it refuses new files meanwhile: "The upload is
+    currently blocked by another process").  ``status(text)`` is told while waiting.  True if idle."""
+    t0 = time.time()
+    while True:
+        try:
+            d = _req(url, token, "GET", f"/uploads/{upload_id}").get("data") or {}
+        except ProjectError:
+            return True                         # not readable: let the upload itself report the problem
+        if not d.get("process_running"):
+            return True
+        if time.time() - t0 > timeout:
+            return False
+        if status:
+            status(f"NOMAD is still processing the project ({d.get('current_process') or 'processing'}, "
+                   f"{time.time() - t0:.0f} s) — the files are sent as soon as it has finished")
+        time.sleep(POLL if poll is None else poll)
+
+
+def put_files(url, token, files, upload_id, folder="", progress=None, tmp_dir=None, timeout=3600, chunk=4 << 20,
+              status=None):
     """Files ([(local path, name in the folder)] or paths) into ``folder`` of the upload: one zip (stored) built on
     disk and streamed with ``progress(sent, total)``.  NOMAD extracts and processes it."""
     items = [(f, os.path.basename(f)) if isinstance(f, str) else tuple(f) for f in files]
@@ -142,43 +167,62 @@ def put_files(url, token, files, upload_id, folder="", progress=None, tmp_dir=No
     fd, zpath = tempfile.mkstemp(suffix=".zip", dir=tmp_dir)
     os.close(fd)
     try:
-        with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-            for p, a in items:
-                a = a.replace(os.sep, "/").strip("/")
-                if ".." in a.split("/"):
-                    raise ProjectError(f"invalid name {a}")
-                z.write(p, a)
-        size = os.path.getsize(zpath)
-        with open(zpath, "rb") as fo:
-            class Body:
-                sent = 0
-
-                def read(self, n=-1):
-                    b = fo.read(chunk if n is None or n < 0 else min(n, chunk))
-                    Body.sent += len(b)
-                    if progress:
-                        progress(Body.sent, size)
-                    return b
-
-                def __len__(self):
-                    return size
-            name = "upload_%s.zip" % dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            path = f"/uploads/{upload_id}/raw/{urllib.parse.quote(folder)}"
-            q = "?" + urllib.parse.urlencode({"file_name": name})
-            req = urllib.request.Request(url.rstrip("/") + path + q, data=Body(), method="PUT", headers={
-                "Accept": "application/json", "Authorization": "Bearer " + token,
-                "Content-Type": "application/octet-stream", "Content-Length": str(size)})
-            try:
-                with urllib.request.urlopen(req, timeout=timeout) as r:
-                    r.read()
-            except urllib.error.HTTPError as e:
-                raise ProjectError(f"NOMAD refused the files ({e.code}): "
-                                   f"{e.read().decode(errors='replace')[:300]}") from None
-            except urllib.error.URLError as e:
-                raise ProjectError(f"NOMAD is not reachable ({e.reason})") from None
+        _put_zip(url, token, items, upload_id, folder, zpath, progress, timeout, chunk, status)
     finally:
         os.remove(zpath)
     return [f"{folder}/{a}" if folder else a for _p, a in items]
+
+
+def _put_zip(url, token, items, upload_id, folder, zpath, progress, timeout, chunk, status):
+    with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
+        for p, a in items:
+            a = a.replace(os.sep, "/").strip("/")
+            if ".." in a.split("/"):
+                raise ProjectError(f"invalid name {a}")
+            z.write(p, a)
+    size = os.path.getsize(zpath)
+    t0 = time.time()
+    while True:                             # NOMAD refuses files while it processes the upload: wait, retry
+        wait_idle(url, token, upload_id, status=status)
+        try:
+            _send(url, token, upload_id, folder, zpath, size, progress, timeout, chunk)
+            return
+        except ProjectError as e:
+            if BLOCKED not in str(e) or time.time() - t0 > WAIT_IDLE:
+                raise
+            if status:
+                status("NOMAD is busy with the project — trying again")
+            time.sleep(POLL)
+
+
+def _send(url, token, upload_id, folder, zpath, size, progress, timeout, chunk):
+    with open(zpath, "rb") as fo:
+        class Body:
+            sent = 0
+
+            def read(self, n=-1):
+                b = fo.read(chunk if n is None or n < 0 else min(n, chunk))
+                Body.sent += len(b)
+                if progress:
+                    progress(Body.sent, size)
+                return b
+
+            def __len__(self):
+                return size
+        name = "upload_%s.zip" % dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+        path = f"/uploads/{upload_id}/raw/{urllib.parse.quote(folder)}"
+        q = "?" + urllib.parse.urlencode({"file_name": name})
+        req = urllib.request.Request(url.rstrip("/") + path + q, data=Body(), method="PUT", headers={
+            "Accept": "application/json", "Authorization": "Bearer " + token,
+            "Content-Type": "application/octet-stream", "Content-Length": str(size)})
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                r.read()
+        except urllib.error.HTTPError as e:
+            raise ProjectError(f"NOMAD refused the files ({e.code}): "
+                               f"{e.read().decode(errors='replace')[:300]}") from None
+        except urllib.error.URLError as e:
+            raise ProjectError(f"NOMAD is not reachable ({e.reason})") from None
 
 
 def gui_url(url, upload_id):
@@ -273,7 +317,7 @@ class ProjectPicker:
         v = self.w_sel.value
         return None if v in (None, NONE, NEW) else v
 
-    def store(self, files, progress=None, tmp_dir=None, default_name=""):
+    def store(self, files, progress=None, tmp_dir=None, default_name="", status=None):
         """Create the project if "new" is chosen, then put the files into its folder.  None if "keep only in this
         session" is chosen."""
         if not self.connected or self.w_sel.value in (None, NONE):
@@ -286,6 +330,6 @@ class ProjectPicker:
             uid = create_project(self.url, self.token, name)
             self.refresh(select=uid)
         paths = put_files(self.url, self.token, files, uid, self.w_folder.value.strip(), progress=progress,
-                          tmp_dir=tmp_dir)
+                          tmp_dir=tmp_dir, status=status)
         return {"upload_id": uid, "folder": self.w_folder.value.strip().strip("/"), "paths": paths, "url": self.url,
                 "gui_url": gui_url(getattr(self, "public_url", None) or self.url, uid)}

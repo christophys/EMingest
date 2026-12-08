@@ -26,6 +26,10 @@ NOMAD_URLS = {"production": "https://nomad-lab.eu/prod/v1/api/v1",
               "test": "https://nomad-lab.eu/prod/v1/test/api/v1"}
 
 
+BLOCKED = "blocked by another process"      # NOMAD (400) while an upload is being processed
+WAIT_IDLE = float(os.environ.get("EMINGEST_WAIT_PROCESSING_S", "1800"))
+POLL = 5.0
+
 class NomadError(RuntimeError):
     pass
 
@@ -210,7 +214,42 @@ class NomadClient:
         except urllib.error.URLError as ex:
             raise NomadError(f"NOMAD is not reachable ({ex.reason})") from None
 
-    def upload(self, files, upload_id="", folder="", upload_name="", progress=None, tmp_dir=None):
+    def wait_idle(self, upload_id, timeout=None, poll=None, status=None):
+        """Wait until NOMAD does not process the upload any more: meanwhile it refuses new files and edits ("The
+        upload is currently blocked by another process", e.g. while the files of the last upload, the NXem
+        conversion action or a change of the coauthors are processed).  True if idle within ``timeout``."""
+        timeout = WAIT_IDLE if timeout is None else timeout
+        t0 = time.time()
+        while True:
+            try:
+                d = self._req("GET", f"/uploads/{self._qp(upload_id)}").get("data") or {}
+            except NomadError:
+                return True
+            if not d.get("process_running"):
+                return True
+            if time.time() - t0 > timeout:
+                return False
+            if status:
+                status(f"NOMAD is still processing the project ({d.get('current_process') or 'processing'}, "
+                       f"{time.time() - t0:.0f} s) — the files are sent as soon as it has finished")
+            time.sleep(POLL if poll is None else poll)
+
+    def _put_when_idle(self, upload_id, folder, zipname, zpath, size, progress, status):
+        t0 = time.time()
+        while True:
+            self.wait_idle(upload_id, status=status)
+            try:
+                with open(zpath, "rb") as fo:
+                    return self._stream("PUT", f"/uploads/{self._qp(upload_id)}/raw/{self._qp(folder)}",
+                                        {"file_name": zipname}, fo, size, progress)
+            except NomadError as e:
+                if BLOCKED not in str(e) or time.time() - t0 > WAIT_IDLE:
+                    raise
+                if status:
+                    status("NOMAD is busy with the project — trying again")
+                time.sleep(POLL)
+
+    def upload(self, files, upload_id="", folder="", upload_name="", progress=None, tmp_dir=None, status=None):
         """Put files into a folder of an upload (new upload without ``upload_id``).  ``files``: [(local path,
         path in the folder)] or local paths.  One zip on disk (stored, not compressed), streamed.  Returns
         dict(upload_id, folder, files, gui_url)."""
@@ -235,11 +274,10 @@ class NomadClient:
                     z.write(p, (folder + "/" + arc) if (folder and not upload_id) else arc)
             size = os.path.getsize(zpath)
             zipname = "emingest_%s.zip" % dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-            with open(zpath, "rb") as fo:
-                if upload_id:
-                    r = self._stream("PUT", f"/uploads/{self._qp(upload_id)}/raw/{self._qp(folder)}",
-                                     {"file_name": zipname}, fo, size, progress)
-                else:
+            if upload_id:
+                r = self._put_when_idle(upload_id, folder, zipname, zpath, size, progress, status)
+            else:
+                with open(zpath, "rb") as fo:
                     params = {"file_name": zipname}
                     if upload_name:
                         params["upload_name"] = str(upload_name)
@@ -259,6 +297,7 @@ class NomadClient:
             if u and u not in have and u not in new:
                 new.append(str(u))
         if new:
+            self.wait_idle(upload_id)
             self._req("POST", f"/uploads/{self._qp(upload_id)}/edit",
                       data=json.dumps({"metadata": {"coauthors": {"add": new}}}).encode(), ctype="application/json")
         return new
@@ -276,7 +315,7 @@ class NomadClient:
                 callback(s)
             if not s["process_running"]:
                 return s
-            time.sleep(poll)
+            time.sleep(POLL if poll is None else poll)
         return s
 
     # ------------------------------------------------------------------ actions

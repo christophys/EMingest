@@ -22,6 +22,8 @@ class MockNomad:
         self.published = set()
         self.requests = []
         self.bodies = []
+        self.busy = {}       # upload_id -> number of state queries that still report processing
+        self.blocked = {}    # upload_id -> number of raw-file PUTs refused as "blocked by another process"
         self.extra = {}      # (method, path) -> f(query, body) -> (code, obj): further endpoints for other tests
         mock = self
 
@@ -63,12 +65,21 @@ class MockNomad:
                     self._extract(uid, "")
                     return self._send(200, {"upload_id": uid, "data": {"upload_id": uid}})
                 if len(parts) == 2 and parts[0] == "uploads" and method == "GET":
+                    running = mock.busy.get(parts[1], 0) > 0
+                    if running:
+                        mock.busy[parts[1]] -= 1
                     return self._send(200, {"upload_id": parts[1], "data": {
-                        "upload_id": parts[1], "process_running": False, "process_status": "SUCCESS", "errors": [],
+                        "upload_id": parts[1], "process_running": running, "current_process": "process_upload",
+                        "process_status": "SUCCESS", "errors": [],
                         "main_author": "u0", "coauthors": [],
                         "upload_name": mock.names.get(parts[1], "")}})
                 if len(parts) >= 3 and parts[0] == "uploads":
                     uid, kind, path = parts[1], parts[2], "/".join(parts[3:]).strip("/")
+                    if method == "PUT" and kind == "raw" and mock.blocked.get(uid, 0) > 0:
+                        mock.blocked[uid] -= 1
+                        n = int(self.headers.get("Content-Length", 0) or 0)
+                        self.rfile.read(n)
+                        return self._send(400, {"detail": "The upload is currently blocked by another process."})
                     if uid not in mock.uploads:
                         return self._send(404, {"detail": "no upload"})
                     files = mock.uploads[uid]
