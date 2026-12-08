@@ -291,3 +291,26 @@ def test_action_workflow(temporal, upload):
         _run(temporal, upload, ConversionInput(upload_id="U1", user_id="intruder", folder="tem/s1"))
     with pytest.raises(WorkflowFailureError):
         _run(temporal, upload, ConversionInput(upload_id="U1", user_id="me", folder="nothing/here"))
+
+
+def test_session_folders_on_data_disk_and_stale_removed(tmp_path, monkeypatch):
+    """Session folders go to DASHBOARD_WORK_DIR / NOMAD's tmp folder (data disk), not /tmp of the container;
+    folders of sessions that ended without cleanup are removed after DASHBOARD_SESSION_MAX_AGE_H."""
+    import time as _t
+
+    from emingest_nomad.dashboards import page
+    monkeypatch.setenv("DASHBOARD_WORK_DIR", str(tmp_path / "work"))
+    old = tmp_path / "work" / "emingest_old"
+    (old / "files").mkdir(parents=True)
+    (old / "files" / "big.dm4").write_bytes(b"x")
+    t = _t.time() - 30 * 3600
+    for p in (old / "files" / "big.dm4", old / "files", old):
+        os.utime(p, (t, t))
+    fresh = tmp_path / "work" / "emingest_fresh"
+    fresh.mkdir()
+    other = tmp_path / "work" / "fit4dstem_x"
+    other.mkdir()
+    os.utime(other, (t, t))
+    d = page.session_dir("emingest_")
+    assert os.path.dirname(d) == str(tmp_path / "work")
+    assert not old.exists() and fresh.exists() and other.exists()      # only stale folders of this dashboard
