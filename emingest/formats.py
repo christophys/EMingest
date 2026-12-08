@@ -161,6 +161,53 @@ def _axes_info(signal):
     return out
 
 
+RGB_FIELDS = ("R", "G", "B")
+ANNOTATION_SPREAD = 30          # colour difference (0..255) from which a pixel counts as coloured annotation
+
+
+def is_rgb(data):
+    names = getattr(getattr(data, "dtype", None), "names", None) or ()
+    return all(c in names for c in RGB_FIELDS)
+
+
+def split_rgb(signal):
+    """A colour signal (rosettasciio: structured dtype with fields R, G, B(, A), e.g. a TEM image saved as RGB
+    with a coloured outline drawn in Photoshop) -> [grey image, annotation mask].
+
+    NeXus wants numbers, not RGB triples, so the image is written as luminance (0.299 R + 0.587 G + 0.114 B, the
+    original data type).  The pixels whose colour channels differ by more than ANNOTATION_SPREAD -- the drawn
+    annotation -- are written as a second image (1 = annotated), so that the outline is kept.  Signals that are
+    not RGB are returned unchanged."""
+    import copy
+
+    import numpy as np
+
+    data = signal.get("data")
+    if not is_rgb(data):
+        return [signal]
+    data = np.asarray(data)                          # colour images are small (2D)
+    rgb = np.stack([data[c].astype(np.float32) for c in RGB_FIELDS], axis=-1)
+    dt = data.dtype.fields["R"][0]
+    grey = rgb @ np.array([0.299, 0.587, 0.114], np.float32)
+    if np.issubdtype(dt, np.integer):
+        grey = np.clip(np.rint(grey), np.iinfo(dt).min, np.iinfo(dt).max).astype(dt)
+    spread = rgb.max(axis=-1) - rgb.min(axis=-1)
+    scale = 1.0 if np.issubdtype(dt, np.integer) and np.iinfo(dt).max <= 255 else \
+        (float(np.iinfo(dt).max) / 255 if np.issubdtype(dt, np.integer) else float(rgb.max() or 1) / 255)
+    mask = (spread > ANNOTATION_SPREAD * scale).astype(np.uint8)
+    g = dict(signal, data=grey)
+    g["colour"] = "RGB converted to grey (luminance)"
+    out = [g]
+    if mask.any():
+        m = copy.deepcopy({k: v for k, v in signal.items() if k != "data"})
+        m["data"] = mask
+        md = m.setdefault("metadata", {}).setdefault("General", {})
+        md["title"] = f"{md.get('title') or 'image'} – annotation (coloured pixels)"
+        m["colour"] = f"mask of the coloured pixels (channel difference > {ANNOTATION_SPREAD})"
+        out.append(m)
+    return out
+
+
 def read_signals(path, lazy=True):
     """rosettasciio signal dicts of the file (first plugin that reads it).  Returns (plugin_name, signals)."""
     if nion.is_nion(path):
@@ -179,7 +226,10 @@ def read_signals(path, lazy=True):
                 if omx:
                     for s in sigs:
                         s["ome_cut"] = ome.apply(s, omx)
-                return p["name"], sigs
+                out = []
+                for s in sigs:                           # colour images (e.g. annotated in Photoshop): grey + mask
+                    out += split_rgb(s)
+                return p["name"], out
         except Exception as e:  # noqa: BLE001
             errs.append(f"{p['name']}: {e}")
     raise ValueError("; ".join(errs) or "no rosettasciio reader for this file")
@@ -250,7 +300,13 @@ def inspect_file(path, max_eager_mb=200):
         if s.get("ome"):
             info["metadata"].update({k: v for k, v in ome.hints(s["ome"]).items() if k not in info["metadata"]})
             info["note"] = ome.note(s["ome"]) + (", data bar removed" if s.get("ome_cut") else "")
-        if len(sigs) > 1:
+        if s.get("colour"):                              # RGB: grey image (+ annotation mask)
+            masks = [x for x in sigs if x is not s and x.get("colour")]
+            import numpy as np
+            extra = ("colour image: written as grey image + mask of the coloured annotation "
+                     f"({int(np.asarray(masks[0]['data']).sum())} px)" if masks else "colour image: written as grey")
+            info["note"] = (info["note"] + "; " if info["note"] else "") + extra
+        elif len(sigs) > 1:
             info["note"] = f"{len(sigs)} signals: " + ", ".join(f"{k} {tuple(_shape(x))}" for k, x in zip(kinds, sigs))
         if not lazy and info["size"] > 50e6:
             info["note"] = (info["note"] + "; " if info["note"] else "") + "read completely (no lazy reading)"

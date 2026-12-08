@@ -256,6 +256,10 @@ TIFFs with an OME-XML header (`ImageDescription`) are read with rosettasciio and
   with ORCID): the user stays linked to the operator of the file and is neither replaced nor added a second time
   (also when a user with these initials is typed in by hand); an image of another operator adds that operator.
 
+**Colour images** (e.g. a TEM image saved as RGB after drawing a coloured outline on it in Photoshop): NeXus
+stores numbers, not RGB triples, so the image is written as grey image (luminance) and the coloured pixels
+(channels differing by more than 30 of 255) as a second image, a mask of the annotation (1 = annotated).
+
 Dates without a time zone (most microscopes) are taken as local time of `EMINGEST_TIMEZONE` (default
 `Europe/Berlin`; the server's containers run in UTC).
 

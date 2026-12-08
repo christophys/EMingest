@@ -136,3 +136,26 @@ def test_operator_given_in_full_is_not_added_again(ome_tif, tmp_path):
         users = [k for k in f["entry1"] if k.startswith("user")]
         assert users == ["user1"] and f["entry1/user1/name"][()] == b"Sara Timm"
         assert f["entry1/user1/ORCID"][()] == b"https://orcid.org/0000-0002-1825-0097"
+
+
+def test_colour_image_with_annotation(tmp_path):
+    """A TEM image saved as RGB with a red outline drawn on it (Photoshop): NeXus needs numbers, so the image is
+    written grey (luminance) and the coloured outline as a second image (mask)."""
+    tifffile = pytest.importorskip("tifffile")
+    grey = np.random.default_rng(1).integers(40, 200, (53, 64), dtype=np.uint8)
+    rgb = np.repeat(grey[..., None], 3, axis=-1)
+    rgb[10:12, 5:60] = (230, 40, 40)                               # red outline
+    p = tmp_path / "annotated.tif"
+    tifffile.imwrite(p, rgb, photometric="rgb", description=OME_XML, metadata=None)
+    i = formats.inspect_file(str(p))
+    assert i["kind"] == "image" and i["shape"] == [48, 64] and "annotation (110 px)" in i["note"]
+    ed = md.write_eln_data(full_meta(), str(tmp_path / "s.eln_data.yaml"))
+    r = convert.convert_group([str(p)], ed, str(tmp_path / "a.nxs"), isolate=False)
+    assert r["status"] == "ok" and r["warnings"] == 0, r["log"][-1500:]
+    with h5py.File(tmp_path / "a.nxs") as f:
+        m = f["entry1/measurement"]
+        g1, g2 = m["event1/image1/image_2d/real"], m["event2/image1/image_2d/real"]
+        assert g1.dtype == np.uint8 and g1.shape == (48, 64) and m.attrs["default"] == "event1"
+        assert abs(int(g1[30, 30]) - int(grey[30, 30])) <= 1          # grey pixels unchanged
+        assert int(np.asarray(g2).sum()) == 110 and g2[10, 5] == 1
+        assert b"RGB converted to grey" in m["event1/image1/process/input/context"][()]
