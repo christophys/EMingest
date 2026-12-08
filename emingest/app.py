@@ -44,6 +44,7 @@ from . import metadata as md
 from .nomad import NomadClient, NomadError
 from .nomad_project import NEW, ProjectError, ProjectPicker, create_project, upload_button
 from .nomad_tree import UploadTree
+from .progress import StepProgress
 
 ACTION_ID = "emingest_nomad.actions:emingest_nxem_conversion"
 ORIGINALS = "original_data"
@@ -1404,6 +1405,8 @@ class App:
                                layout=_L(width="200px"))
         self.w_push.on_click(lambda _: threading.Thread(target=self.push, daemon=True).start())
         self.w_push_status = W.HTML()
+        self.w_steps = W.HTML()
+        self.steps = StepProgress(self.w_steps)
         self.w_result = W.HTML()
         lab = lambda t: W.HTML(t, layout=_L(width="150px"))  # noqa: E731
         ui = W.VBox([self.conn_box, self.project.box,
@@ -1413,7 +1416,7 @@ class App:
                      W.HBox([lab("authors"), self.w_coauthors]),
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
-                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push]), self.w_push_status,
+                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push]), self.w_steps, self.w_push_status,
                      self.w_result])
         self._orig_state()
         if not self.server_mode:
@@ -1478,7 +1481,7 @@ class App:
             raise ValueError("invalid folder")
         return name, folder
 
-    def prepare(self, report=False, conversion=None):
+    def prepare(self, report=False, conversion=None, steps=None):
         """ELN + eln_data.yaml (+ NXem files and conversion record if converted here) into a new output folder.
         Returns dict(name, folder, items=[(local, path in folder)], results, meta, out)."""
         meta = self.get_meta()
@@ -1493,6 +1496,12 @@ class App:
         from . import ingest
 
         def cb(i, n, nm):
+            if steps is not None and steps.has("convert"):
+                if steps.has("prepare") and steps._get("prepare")["state"] == "running":
+                    steps.done("prepare", "ELN entry and eln_data.yaml written")
+                steps.update("convert", (i if nm else n) / max(n, 1),
+                             f"file {i + 1} of {n}: {nm}" if nm else f"{n} of {n}")
+                return
             self.w_push_status.value = (f"<span style='color:#1565c0'>NXem conversion {i + 1 if nm else n} of "
                                         f"{n}: {html.escape(nm)}</span>" if nm else
                                         "<span style='color:#1565c0'>NXem conversion done</span>")
@@ -1520,11 +1529,14 @@ class App:
         self._busy = True
         self.w_push.disabled = True
         self.w_result.value = ""
+        self.steps.clear()
         try:
             self._push()
         except (ValueError, NomadError) as e:
+            self.steps.fail(detail=str(e)[:200])
             self.w_push_status.value = _ok(str(e), False)
         except Exception as e:  # noqa: BLE001
+            self.steps.fail(detail=repr(e)[:200])
             self.w_push_status.value = _ok(f"failed: {e!r}", False)
             self.log(traceback.format_exc())
         finally:
@@ -1549,32 +1561,99 @@ class App:
             raise ValueError(f"{len(other)} file(s) are in another NOMAD project ({', '.join(other[:3])}): choose "
                              f"that project or remove them in tab 1")
         conv = self.w_conv.value
+        sp = self.steps
+        with self.lock:
+            n_files = len(self.files)
+        plan = [("check", "Check metadata, link users", 0.3), ("prepare", "Write the ELN entry", 0.3)]
+        if conv == "local":
+            plan.append(("convert", "Convert to NXem here", 4))
+        if uid == NEW:
+            plan.append(("project", "Create the NOMAD project", 0.2))
+        plan += [("pack", "Pack the files", 1), ("wait", "Wait until NOMAD is ready", 0.2),
+                 ("transfer", "Transfer to NOMAD", 5), ("process", "NOMAD processes the files", 2)]
+        if self.w_coauthors.value:
+            plan.append(("coauthors", "Add the co-authors", 0.2))
+        if conv == "action":
+            plan.append(("action", "Convert to NXem on a NOMAD worker", 4))
+        sp.start(plan)
+        sp.begin("check", f"{n_files} file(s)")
         n_link = self.link_users()
         if n_link:
             self.log(f"{n_link} user(s) linked to their NOMAD account")
-        self.w_push_status.value = "<i>preparing …</i>"
-        p = self.prepare(conversion=conv)
-        t0 = time.time()
-
-        def prog(sent, size):
-            rate = sent / max(time.time() - t0, 1e-3) / 1e6
-            self.w_push_status.value = (f"<span style='color:#1565c0'>⬆ to NOMAD: {100 * sent / max(size, 1):.0f} % "
-                                        f"({_mb(sent)} of {_mb(size)}, {rate:.1f} MB/s)</span><progress "
-                                        f"value='{sent}' max='{size}' style='width:300px;margin-left:8px'></progress>")
+        sp.done("check", f"{n_files} file(s)" + (f", {n_link} user(s) linked to NOMAD accounts" if n_link else ""))
+        self.w_push_status.value = ""
+        sp.begin("prepare")
+        if sp.has("convert"):
+            sp.update("prepare", None, "ELN entry and eln_data.yaml")
+        p = self.prepare(conversion=conv, steps=sp)
+        if sp._get("prepare")["state"] == "running":
+            sp.done("prepare", "ELN entry and eln_data.yaml written")
+        if sp.has("convert"):
+            res = p.get("results") or []
+            ok = sum(1 for r in res if r.get("status") == "ok")
+            bad = sum(1 for r in res if r.get("status") == "failed")
+            (sp.warn if bad else sp.done)("convert", f"{ok} NXem file(s)" + (f", {bad} failed" if bad else ""))
         if uid == NEW:
+            sp.begin("project")
             try:
                 uid = create_project(self.client.url, self.client.token, self.project.w_name.value.strip()
                                      or p["meta"]["entry"].get("experiment_alias") or p["name"])
             except ProjectError as e:
                 raise ValueError(str(e)) from None
             self.project.refresh(select=uid)
+            sp.done("project", uid)
+        t0 = [None]
+
+        def pack(done, total, k, n, name):
+            if sp._get("pack")["state"] == "pending":
+                sp.begin("pack")
+            sp.update("pack", done / max(total, 1), f"file {k} of {n}: {name} ({_mb(done)} of {_mb(total)})")
+
+        def status(text):
+            if sp._get("pack")["state"] == "running":
+                sp.done("pack", None)
+            sp.update("wait", None, text)
+
+        def prog(sent, size):
+            if t0[0] is None:
+                t0[0] = time.time()
+                for k in ("pack", "wait"):
+                    st = sp._get(k)["state"]
+                    if st == "running":
+                        sp.done(k, None if k == "pack" else "NOMAD is ready")
+                    elif st == "pending":
+                        sp.skip(k, "NOMAD was ready" if k == "wait" else None)
+                sp.begin("transfer")
+            dt_ = max(time.time() - t0[0], 1e-3)
+            rate = sent / dt_
+            eta = (size - sent) / rate if rate > 0 and sent < size else 0
+            sp.update("transfer", sent / max(size, 1),
+                      f"{_mb(sent)} of {_mb(size)}, {rate / 1e6:.1f} MB/s" +
+                      (f", about {eta:.0f} s left" if eta >= 1 else ""))
+        sp.begin("pack")
         r = self.client.upload(p["items"], upload_id=uid, folder=p["folder"], progress=prog, tmp_dir=self.work_dir,
-                               status=lambda t: setattr(self.w_push_status, "value",
-                                                        f"<span style='color:#b26a00'>⏳ {html.escape(t)}</span>"))
+                               status=status, pack=pack)
         uid = r["upload_id"]
         shutil.rmtree(p["out"], ignore_errors=True)
-        self.w_push_status.value = "<i>NOMAD is processing the upload …</i>"
-        st = self.client.wait_processed(uid, timeout=1800)
+        tr = sp._get("transfer")
+        sp.done("transfer", f"{r['files']} file(s), " + (tr["detail"].split(",")[0].split(" of ")[-1]
+                                                         if tr["detail"] else ""))
+        sp.begin("process", "waiting for NOMAD")
+
+        def proc(s):
+            n, k = s.get("entries"), s.get("processed_entries")
+            msg = s.get("last_status_message") or s.get("current_process") or "processing"
+            frac = (k / n) if isinstance(n, int) and n and isinstance(k, int) else None
+            sp.update("process", frac, f"{msg}" + (f" — {k} of {n} entries" if frac is not None else ""))
+        st = self.client.wait_processed(uid, timeout=1800, callback=proc)
+        n = st.get("entries")
+        if st.get("process_running"):
+            sp.warn("process", "still processing after 30 min — see the project in NOMAD")
+        elif st.get("errors") or str(st.get("process_status")).upper() == "FAILURE":
+            sp.warn("process", f"{st.get('process_status')}: " + "; ".join(map(str, st.get("errors") or []))[:150])
+        else:
+            sp.done("process", f"{st.get('process_status') or 'done'}" +
+                    (f", {n} entries in the project" if isinstance(n, int) else ""))
         link = (f"<a href='{html.escape(r['gui_url'])}' target='_blank'>open the upload in NOMAD</a>"
                 if r.get("gui_url") else "")
         msg = (f"✔ {r['files']} file(s) in folder <b>{html.escape(p['folder'])}</b> of upload "
@@ -1582,21 +1661,37 @@ class App:
         if st.get("errors"):
             msg += f"<br><span style='color:#b26a00'>NOMAD: {html.escape('; '.join(map(str, st['errors'][:3])))}</span>"
         if self.w_coauthors.value:
-            msg += self._add_coauthors(uid, p["meta"])
+            sp.begin("coauthors")
+            note = self._add_coauthors(uid, p["meta"])
+            msg += note
+            if "could not" in note:
+                sp.warn("coauthors", "not possible (see below)")
+            elif note:
+                sp.done("coauthors", note.split(": ", 1)[-1].replace("</small>", ""))
+            else:
+                sp.skip("coauthors", "no new users with a NOMAD account")
         self.w_push_status.value = msg
         self._list_uploads()
         if conv == "action":
             from . import ingest
             data = ingest.action_input(p, uid, self.w_max_gb.value)
+            sp.begin("action", "starting")
             try:
                 iid = self.client.start_action(ACTION_ID, data)
             except NomadError as e:
+                sp.fail("action", f"not started: {e}"[:200])
                 self.w_result.value = _ok(f"the conversion action could not be started ({e}); the files are in "
                                           f"NOMAD — convert them later or choose 'here, before uploading'", False)
                 return
             self.last_instance = iid
             self.w_result.value = f"<i>NXem conversion action started ({html.escape(str(iid))}) …</i>"
-            self._poll_action(iid)
+            s = self._poll_action(iid)
+            if s == "COMPLETED":
+                sp.done("action", self._action_msg or "completed")
+            elif s:
+                sp.fail("action", f"{s.lower()}: {self._action_msg}"[:200])
+            else:
+                sp.warn("action", "still running — the result appears in the project")
 
     def _add_coauthors(self, uid, meta):
         """Users of the data set with a NOMAD account -> coauthors of the upload.  Returns a note for the status."""
@@ -1616,6 +1711,7 @@ class App:
         return f"<br><small>co-authors of the project now: {html.escape(', '.join(names))}</small>"
 
     def _poll_action(self, iid, every=5, timeout=24 * 3600):
+        self._action_msg = ""
         t0 = time.time()
         while time.time() - t0 < timeout:
             try:
@@ -1631,10 +1727,13 @@ class App:
                     txt = (res or {}).get("message", "") if isinstance(res, dict) else str(res)
                 except NomadError as e:
                     txt = str(e)
+                self._action_msg = str(txt or "")
                 self.w_result.value = (_ok(f"NXem conversion {s.lower()}: {txt}", s == "COMPLETED"))
                 return s
             self.w_result.value = (f"<i>NXem conversion on a NOMAD worker: {html.escape(s)} "
                                    f"({time.time() - t0:.0f} s)</i>")
+            if self.steps.has("action"):
+                self.steps.update("action", None, f"{s.lower()} on a NOMAD worker")
             time.sleep(every)
 
 

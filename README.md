@@ -162,6 +162,13 @@ Choose the project and folder and how the data are converted to **NeXus NXem**:
   files);
 * **no conversion**.
 
+**Progress:** *Upload to NOMAD* shows every step with its state, details and duration, and an overall progress
+bar: check of the metadata, ELN entry, NXem conversion (file by file), packing, waiting while NOMAD still processes
+the project, transfer (MB, MB/s, time left), NOMAD's processing (its status message and the entries processed),
+co-authors and the conversion action on a NOMAD worker.
+
+![Tab 4: progress of the upload](docs/screenshots/04_progress.png)
+
 **Original data:** *also upload the original data, into the subfolder* `original_data` (the name can be
 changed). Optional when converting here — leave it off to keep only the NXem files; always on for the NOMAD
 action (it converts them there) and without conversion. Files that are already in NOMAD are never uploaded again.

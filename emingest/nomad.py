@@ -249,7 +249,8 @@ class NomadClient:
                     status("NOMAD is busy with the project — trying again")
                 time.sleep(POLL)
 
-    def upload(self, files, upload_id="", folder="", upload_name="", progress=None, tmp_dir=None, status=None):
+    def upload(self, files, upload_id="", folder="", upload_name="", progress=None, tmp_dir=None, status=None,
+               pack=None):
         """Put files into a folder of an upload (new upload without ``upload_id``).  ``files``: [(local path,
         path in the folder)] or local paths.  One zip on disk (stored, not compressed), streamed.  Returns
         dict(upload_id, folder, files, gui_url)."""
@@ -266,12 +267,26 @@ class NomadClient:
         fd, zpath = tempfile.mkstemp(suffix=".zip", dir=tmp_dir)
         os.close(fd)
         try:
+            total = sum(os.path.getsize(p) for p, _a in items)
+            done = 0
             with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED, allowZip64=True) as z:
-                for p, arc in items:
+                for k, (p, arc) in enumerate(items):
                     arc = arc.replace(os.sep, "/").strip("/")
                     if ".." in arc.split("/"):
                         raise NomadError(f"invalid name {arc}")
-                    z.write(p, (folder + "/" + arc) if (folder and not upload_id) else arc)
+                    zi = zipfile.ZipInfo.from_file(p, (folder + "/" + arc) if (folder and not upload_id) else arc)
+                    zi.compress_type = zipfile.ZIP_STORED
+                    with open(p, "rb") as src, z.open(zi, "w", force_zip64=True) as dst:
+                        while True:
+                            b = src.read(8 << 20)
+                            if not b:
+                                break
+                            dst.write(b)
+                            done += len(b)
+                            if pack:
+                                pack(done, total, k + 1, len(items), arc)
+                    if pack:
+                        pack(done, total, k + 1, len(items), arc)
             size = os.path.getsize(zpath)
             zipname = "emingest_%s.zip" % dt.datetime.now().strftime("%Y%m%d_%H%M%S")
             if upload_id:
@@ -305,7 +320,9 @@ class NomadClient:
     def upload_state(self, upload_id):
         d = self._req("GET", f"/uploads/{self._qp(upload_id)}").get("data") or {}
         return {"process_running": bool(d.get("process_running")), "process_status": d.get("process_status"),
-                "errors": d.get("errors") or [], "upload_name": d.get("upload_name")}
+                "errors": d.get("errors") or [], "upload_name": d.get("upload_name"),
+                "current_process": d.get("current_process"), "last_status_message": d.get("last_status_message"),
+                "entries": d.get("entries"), "processed_entries": d.get("processed_entries_count")}
 
     def wait_processed(self, upload_id, timeout=600, poll=3, callback=None):
         t0 = time.time()

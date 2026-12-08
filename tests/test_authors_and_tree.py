@@ -330,3 +330,47 @@ def test_upload_waits_while_nomad_processes_the_project(mock, tmp_path, monkeypa
     monkeypatch.setattr(nomad, "WAIT_IDLE", 0.2)
     with pytest.raises(nomad.NomadError, match="blocked by another process"):
         c.upload([str(f)], upload_id="U1", folder="d")
+
+
+def test_upload_progress_steps(mock, tem_files, tmp_path, monkeypatch):
+    """Tab 4 shows each step of "Upload to NOMAD" with state, detail and an overall progress bar."""
+    from emingest import nomad
+    from emingest.progress import StepProgress
+    monkeypatch.setattr(nomad, "POLL", 0.05)
+    app = _app(mock, tmp_path)
+    app.add_local(os.path.join(tem_files, "eels.msa"))
+    app.set_meta(full_meta())
+    app.w_conv.value = "local"
+    mock.busy["U1"] = 2                                         # NOMAD still busy with the project at first
+    frames = []
+    orig = StepProgress.render
+
+    def spy(self, force=False):
+        orig(self, force=True)
+        frames.append([(s["key"], s["state"]) for s in self.steps])
+    monkeypatch.setattr(StepProgress, "render", spy)
+    app.push()
+    assert "✔" in app.w_push_status.value, app.w_push_status.value
+    final = dict(frames[-1])
+    assert list(final) == ["check", "prepare", "convert", "pack", "wait", "transfer", "process", "coauthors"]
+    assert final["convert"] == "done" and final["transfer"] == "done" and final["wait"] == "done"
+    assert final["coauthors"] == "skipped"                     # nobody with a NOMAD account in the form
+    assert any(dict(f).get("transfer") == "running" for f in frames)
+    h = app.w_steps.value
+    assert "finished" in h and "100 %" in h and "1 NXem file(s)" in h and "Transfer to NOMAD" in h
+    # a failure is shown at its step
+    app.files.clear()
+    app.push()
+    assert "failed" in app.w_steps.value or "no files" in app.w_push_status.value
+
+
+def test_step_progress_fraction():
+    from emingest.progress import StepProgress
+    sp = StepProgress()
+    sp.start([("a", "A", 1), ("b", "B", 3)])
+    sp.begin("a")
+    sp.done("a")
+    sp.update("b", 0.5, "half")
+    assert abs(sp.fraction() - 0.625) < 1e-9 and "step 2 of 2" in sp.html() and "half" in sp.html()
+    sp.fail(detail="boom")
+    assert "failed" in sp.html() and "boom" in sp.html()
