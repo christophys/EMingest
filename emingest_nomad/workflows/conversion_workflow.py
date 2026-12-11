@@ -39,6 +39,8 @@ class ConversionWorkflow:
                 publish_conversion, [data.model_dump(), st.model_dump(), out],
                 start_to_close_timeout=timedelta(hours=2), retry_policy=RetryPolicy(maximum_attempts=3))
             self.stage = "done"
+            await workflow.execute_activity(cleanup_conversion, st.work_dir,
+                                            start_to_close_timeout=timedelta(minutes=10))
             return res
         except (asyncio.CancelledError, Exception):
             self.stage = "cleaning up"

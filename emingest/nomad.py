@@ -347,6 +347,26 @@ class NomadClient:
     def action_result(self, instance_id):
         return self._req("GET", f"/actions/{instance_id}/result")
 
+    def action_error(self, instance_id, max_lines=6):
+        """Why an action failed: the last error lines of its log (GET /actions/{id}/logs); '' if unknown."""
+        hdr = {"Accept": "text/plain, */*"}
+        if self.token:
+            hdr["Authorization"] = "Bearer " + self.token
+        req = urllib.request.Request(f"{self.url}/actions/{self._qp(instance_id)}/logs", headers=hdr, method="GET")
+        try:
+            with self.opener(req, timeout=self.timeout) as r:
+                text = r.read(2 << 20).decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            return ""
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        keys = ("error", "exception", "failed", "traceback", "timed out", "timeout", "killed", "memory")
+        hits = [ln for ln in lines if any(k in ln.lower() for k in keys)]
+        out = []
+        for ln in hits[-max_lines:]:
+            if ln not in out:
+                out.append(ln[:400])
+        return "\n".join(out)
+
     def gui_url(self, upload_id):
         if not upload_id:
             return None

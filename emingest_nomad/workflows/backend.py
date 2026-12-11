@@ -44,6 +44,12 @@ class Backend:
         """Add local files to a folder of the upload."""
         raise NotImplementedError
 
+    def add_file_groups(self, upload_id, groups):
+        """Add [(files, folder), ...] at once (NOMAD: one processing run instead of one per folder)."""
+        for files, folder in groups:
+            if files:
+                self.add_files(upload_id, files, folder)
+
     def work_root(self, instance_id):
         """Working folder of one action instance, shared by all workers (CPU and GPU)."""
         raise NotImplementedError
@@ -93,17 +99,24 @@ class NomadBackend(Backend):
             pass
         return super().local_path(upload_id, path, tmp_dir)
 
-    def add_files(self, upload_id, files, folder, attempts=120):
-        """Add the files (NOMAD processes them); waits while the upload is being processed."""
+    def add_files(self, upload_id, files, folder, attempts=1300):
+        """Add the files (NOMAD processes them); waits (up to ~1.8 h, within the 2 h of the activity) while the
+        upload is being processed."""
+        return self.add_file_groups(upload_id, [(files, folder)], attempts=attempts)
+
+    def add_file_groups(self, upload_id, groups, attempts=1300):
         from nomad.processing.base import ProcessAlreadyRunning
 
         up = self._upload(upload_id)
-        staged = tempfile.mkdtemp(prefix="emingest_add_", dir=self.tmp_root())
         ops = []
-        for f in files:
-            dst = os.path.join(staged, os.path.basename(f))
-            shutil.copy2(f, dst)
-            ops.append(dict(op="ADD", path=dst, target_dir=folder, temporary=True))
+        for k, (files, folder) in enumerate(groups):
+            staged = tempfile.mkdtemp(prefix=f"emingest_add{k}_", dir=self.tmp_root())
+            for f in files or []:
+                dst = os.path.join(staged, os.path.basename(f))
+                shutil.copy2(f, dst)
+                ops.append(dict(op="ADD", path=dst, target_dir=folder, temporary=True))
+        if not ops:
+            return
         for _ in range(attempts):
             try:
                 up.reload()

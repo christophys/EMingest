@@ -1727,6 +1727,10 @@ class App:
                     txt = (res or {}).get("message", "") if isinstance(res, dict) else str(res)
                 except NomadError as e:
                     txt = str(e)
+                if s != "COMPLETED":
+                    why = self.client.action_error(iid)
+                    if why:
+                        txt = f"{txt} — log of the action: {why}" if txt else why
                 self._action_msg = str(txt or "")
                 self.w_result.value = (_ok(f"NXem conversion {s.lower()}: {txt}", s == "COMPLETED"))
                 return s

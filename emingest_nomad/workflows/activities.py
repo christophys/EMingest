@@ -183,12 +183,11 @@ def publish_conversion(args: list) -> ConversionResult:
     """args: [ConversionInput, StagedConversion, convert_files result]."""
     data, st, out = ConversionInput.model_validate(args[0]), StagedConversion.model_validate(args[1]), dict(args[2])
     be = get_backend()
-    try:
-        if out["nxem"]:
-            be.add_files(data.upload_id, out["nxem"], st.output_folder)
-        be.add_files(data.upload_id, out["archives"], st.prefix)
-    finally:
-        shutil.rmtree(st.work_dir, ignore_errors=True)
+    # the work folder stays until the workflow has finished (a retry of this activity needs the files);
+    # the workflow removes it with cleanup_conversion
+    # NXem files and conversion records in one go: NOMAD processes them together (adding them one after the
+    # other meant waiting for the processing of all NXem files in between)
+    be.add_file_groups(data.upload_id, [(out["nxem"], st.output_folder), (out["archives"], st.prefix)])
     res = out["results"]
     written = [_join(st.output_folder, os.path.basename(f)) for f in out["nxem"]] + \
               [_join(st.prefix, os.path.basename(f)) for f in out["archives"]]
