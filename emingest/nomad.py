@@ -341,6 +341,16 @@ class NomadClient:
                       ctype="application/json")
         return r.get("action_instance_id") or r.get("id") or (r.get("data") or {}).get("action_instance_id")
 
+    def stop_action(self, instance_id):
+        """Stop a running action (POST /actions/{id}/stop).  True if stopped, False if it was not running."""
+        try:
+            self._req("POST", f"/actions/{self._qp(instance_id)}/stop", data=b"{}", ctype="application/json")
+        except NomadError as e:
+            if "409" in str(e) or "not running" in str(e).lower():
+                return False
+            raise
+        return True
+
     def action_status(self, instance_id):
         return self._req("GET", f"/actions/{instance_id}/status").get("status") or "?"
 

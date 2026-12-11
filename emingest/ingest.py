@@ -65,8 +65,12 @@ def _join(*parts):
     return "/".join(p.strip("/") for p in parts if p and p.strip("/"))
 
 
+class StoppedError(ValueError):
+    """The user stopped the conversion."""
+
+
 def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="none", max_gb=None, callback=None,
-                  originals=ORIGINALS):
+                  originals=ORIGINALS, stop=None):
     """ELN entry + eln_data.yaml (+ NXem files, conversion record, workflow for conversion="local") in ``out``.
 
     Layout in the upload: the NXem files (the main data), the ELN entry, ``eln_data.yaml`` and the conversion
@@ -100,7 +104,9 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
     if conversion == "local":
         nxdir = os.path.join(out, "nxem")
         results = cv.convert_all([f["path"] for f in data], paths["eln_data"], nxdir, callback=callback,
-                                 max_gb=max_gb)
+                                 max_gb=max_gb, stop=stop)
+        if stop and stop():
+            raise StoppedError("conversion stopped: nothing was uploaded")
         by_local = {f["path"]: in_upload(f) or f["name"] for f in data}
         items += [(r["output"], os.path.basename(r["output"])) for r in results if r["status"] == "ok"]
         rec = [dict(r, inputs=[by_local.get(p, p) for p in r["inputs"]],

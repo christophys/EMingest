@@ -47,6 +47,7 @@ from .nomad_tree import UploadTree
 from .progress import StepProgress
 
 ACTION_ID = "emingest_nomad.actions:emingest_nxem_conversion"
+ACTION_LIMIT_MIN = int(os.environ.get("EMINGEST_ACTION_LIMIT_MIN", "30"))   # then: stop it, convert here
 ORIGINALS = "original_data"
 NOMAD_ELN = "nomad:"                          # value prefix of .eln files of the NOMAD project in tab 3
 MARK = {md.REQUIRED: "<span style='color:#c62828' title='required by NXem'>*</span>",
@@ -1405,6 +1406,23 @@ class App:
         self.w_push = W.Button(description="Upload to NOMAD", icon="cloud-upload", button_style="success",
                                layout=_L(width="200px"))
         self.w_push.on_click(lambda _: threading.Thread(target=self.push, daemon=True).start())
+        self._stop_req = threading.Event()
+        self._retry = None                               # what a retry of the conversion needs (see _push)
+        self.w_stop = W.Button(description="Stop conversion", icon="stop", button_style="danger", disabled=True,
+                               layout=_L(width="170px"),
+                               tooltip="stop the NXem conversion (here or on the NOMAD worker); retry it afterwards")
+        self.w_stop.on_click(lambda _: self.stop_conversion())
+        self.w_action_limit = W.IntText(value=ACTION_LIMIT_MIN, layout=_L(width="70px"))
+        self.w_retry_local = W.Button(description="Convert here instead", icon="refresh", layout=_L(width="200px"),
+                                      tooltip="convert the files of this data set here (in the dashboard) and add "
+                                              "the NXem files to the NOMAD project")
+        self.w_retry_local.on_click(lambda _: threading.Thread(target=self.retry, args=("local",),
+                                                               daemon=True).start())
+        self.w_retry_action = W.Button(description="Retry on a NOMAD worker", icon="repeat", layout=_L(width="210px"))
+        self.w_retry_action.on_click(lambda _: threading.Thread(target=self.retry, args=("action",),
+                                                                daemon=True).start())
+        self.w_retry_box = W.HBox([W.HTML("<b>conversion not finished:</b>", layout=_L(width="190px")),
+                                   self.w_retry_local, self.w_retry_action], layout=_L(display="none"))
         self.w_push_status = W.HTML()
         self.w_steps = W.HTML()
         self.steps = StepProgress(self.w_steps)
@@ -1417,8 +1435,11 @@ class App:
                      W.HBox([lab("authors"), self.w_coauthors]),
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
-                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push]), self.w_steps, self.w_push_status,
-                     self.w_result])
+                     W.HBox([lab(""), W.HTML("<small>if the NOMAD worker needs longer than</small>"),
+                             self.w_action_limit,
+                             W.HTML("<small>min: stop it and convert here (0: wait)</small>")]),
+                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push, self.w_stop]), self.w_steps,
+                     self.w_push_status, self.w_result, self.w_retry_box])
         self._orig_state()
         if not self.server_mode:
             b_local = W.Button(description="write here only", icon="folder", layout=_L(width="160px"),
@@ -1493,7 +1514,7 @@ class App:
             raise ValueError("invalid folder")
         return name, folder
 
-    def prepare(self, report=False, conversion=None, steps=None):
+    def prepare(self, report=False, conversion=None, steps=None, in_nomad=None):
         """ELN + eln_data.yaml (+ NXem files and conversion record if converted here) into a new output folder.
         Returns dict(name, folder, items=[(local, path in folder)], results, meta, out)."""
         meta = self.get_meta()
@@ -1519,9 +1540,11 @@ class App:
                                         "<span style='color:#1565c0'>NXem conversion done</span>")
         files = [dict(f, kind=self.kind(f)) for f in fl if not f["name"].lower().endswith(".eln")]
         orig = self.w_orig_name.value.strip().strip("/") or ORIGINALS if self.w_orig.value else ""
+        if in_nomad:                                     # retry: the data files are already in the project
+            files = [dict(f, nomad_path=in_nomad[f["name"]]) if f["name"] in in_nomad else f for f in files]
         ds = ingest.build_dataset(files, meta, name, folder, out, schema="plugin" if self.w_schema.value else "core",
                                   conversion=conversion or self.w_conv.value, max_gb=self.w_max_gb.value,
-                                  callback=cb, originals=orig)
+                                  callback=cb, originals=orig, stop=self._stop_req.is_set)
         if ds["workflow"]:
             self.w_result.value = self._results_html(ds["results"]) + elnm.preview_svg(ds["workflow"])
         if report:
@@ -1541,6 +1564,8 @@ class App:
         self._busy = True
         self.w_push.disabled = True
         self.w_result.value = ""
+        self.w_retry_box.layout.display = "none"
+        self._stop_req.clear()
         self.steps.clear()
         try:
             self._push()
@@ -1554,6 +1579,7 @@ class App:
         finally:
             self._busy = False
             self.w_push.disabled = False
+            self.w_stop.disabled = True
 
     def _push(self):
         if not self.client and not self.connect():
@@ -1597,7 +1623,13 @@ class App:
         sp.begin("prepare")
         if sp.has("convert"):
             sp.update("prepare", None, "ELN entry and eln_data.yaml")
-        p = self.prepare(conversion=conv, steps=sp)
+        self.w_stop.disabled = conv != "local"
+        try:
+            p = self.prepare(conversion=conv, steps=sp)
+        except ingest_stopped() as e:
+            sp.fail("convert" if sp.has("convert") else None, str(e))
+            raise
+        self.w_stop.disabled = True
         if sp._get("prepare")["state"] == "running":
             sp.done("prepare", "ELN entry and eln_data.yaml written")
         if sp.has("convert"):
@@ -1687,23 +1719,115 @@ class App:
         if conv == "action":
             from . import ingest
             data = ingest.action_input(p, uid, self.w_max_gb.value)
-            sp.begin("action", "starting")
-            try:
-                iid = self.client.start_action(ACTION_ID, data)
-            except NomadError as e:
-                sp.fail("action", f"not started: {e}"[:200])
-                self.w_result.value = _ok(f"the conversion action could not be started ({e}); the files are in "
-                                          f"NOMAD — convert them later or choose 'here, before uploading'", False)
-                return
-            self.last_instance = iid
-            self.w_result.value = f"<i>NXem conversion action started ({html.escape(str(iid))}) …</i>"
-            s = self._poll_action(iid)
-            if s == "COMPLETED":
-                sp.done("action", self._action_msg or "completed")
-            elif s:
-                sp.fail("action", f"{s.lower()}: {self._action_msg}"[:200])
+            self._retry = {"upload_id": uid, "data": data, "folder": p["folder"],
+                           "in_nomad": {os.path.basename(d): d for d in p["data_paths"]}}
+            self._run_action(data)
+
+    def _run_action(self, data):
+        """Start the conversion action, follow it; on failure, stop or time limit offer (or start) a retry."""
+        sp = self.steps
+        sp.begin("action", "starting")
+        try:
+            iid = self.client.start_action(ACTION_ID, data)
+        except NomadError as e:
+            sp.fail("action", f"not started: {e}"[:200])
+            self.w_result.value = _ok(f"the conversion action could not be started ({e}); the files are in "
+                                      f"NOMAD — convert them here with the button below", False)
+            self.w_retry_box.layout.display = ""
+            return
+        self.last_instance = iid
+        self.w_result.value = f"<i>NXem conversion action started ({html.escape(str(iid))}) …</i>"
+        self.w_stop.disabled = False
+        limit = max(int(self.w_action_limit.value or 0), 0) * 60
+        s = self._poll_action(iid, limit=limit or None)
+        self.w_stop.disabled = True
+        if s == "COMPLETED":
+            sp.done("action", self._action_msg or "completed")
+            return
+        if s == "LIMIT":
+            sp.warn("action", f"stopped after {limit // 60} min on the NOMAD worker — converting here instead")
+            self._convert_here()
+            return
+        if s == "STOPPED":
+            sp.warn("action", "stopped by you")
+            self.w_result.value = _ok("conversion stopped: the files are in NOMAD — retry below", False)
+        elif s:
+            sp.fail("action", f"{s.lower()}: {self._action_msg}"[:200])
+        else:
+            sp.warn("action", "still running — the result appears in the project")
+        self.w_retry_box.layout.display = ""
+
+    def stop_conversion(self):
+        """'Stop conversion': ends the running conversion here (its child process is killed) or on the NOMAD
+        worker (_poll_action then stops the action)."""
+        self._stop_req.set()
+        self.w_stop.disabled = True
+
+    def retry(self, where):
+        """Retry the conversion of the last data set: 'action' (again on a NOMAD worker) or 'local' (here, the
+        NXem files are then added to the project)."""
+        if self._busy or not self._retry:
+            return
+        self._busy = True
+        self.w_push.disabled = True
+        self.w_retry_box.layout.display = "none"
+        self._stop_req.clear()
+        try:
+            if where == "action":
+                self.steps.start([("action", "Convert to NXem on a NOMAD worker", 4)])
+                self._run_action(self._retry["data"])
             else:
-                sp.warn("action", "still running — the result appears in the project")
+                self.steps.start([])
+                self._convert_here()
+        except (ValueError, NomadError) as e:
+            self.steps.fail(detail=str(e)[:200])
+            self.w_push_status.value = _ok(str(e), False)
+            self.w_retry_box.layout.display = ""
+        except Exception as e:  # noqa: BLE001
+            self.steps.fail(detail=repr(e)[:200])
+            self.w_push_status.value = _ok(f"failed: {e!r}", False)
+            self.log(traceback.format_exc())
+            self.w_retry_box.layout.display = ""
+        finally:
+            self._busy = False
+            self.w_push.disabled = False
+            self.w_stop.disabled = True
+
+    def _convert_here(self):
+        """Convert the data set here and put the NXem files, the updated ELN and the conversion record into the
+        project (the data files are already there)."""
+        r = self._retry
+        sp = self.steps
+        for k, t, w in (("convert", "Convert to NXem here", 4), ("transfer", "Add the NXem files to NOMAD", 2),
+                        ("process", "NOMAD processes the files", 2)):
+            if not sp.has(k):
+                sp.add(k, t, w)
+        sp.begin("convert")
+        self._stop_req.clear()
+        self.w_stop.disabled = False
+        try:
+            p = self.prepare(conversion="local", steps=sp, in_nomad=r["in_nomad"])
+        except ingest_stopped() as e:
+            sp.fail("convert", str(e))
+            self.w_retry_box.layout.display = ""
+            return
+        finally:
+            self.w_stop.disabled = True
+        res = p.get("results") or []
+        ok = sum(1 for x in res if x.get("status") == "ok")
+        bad = sum(1 for x in res if x.get("status") == "failed")
+        (sp.warn if bad else sp.done)("convert", f"{ok} NXem file(s)" + (f", {bad} failed" if bad else ""))
+        sp.begin("transfer")
+        up = self.client.upload(p["items"], upload_id=r["upload_id"], folder=p["folder"], tmp_dir=self.work_dir,
+                                progress=lambda a, b: sp.update("transfer", a / max(b, 1), f"{_mb(a)} of {_mb(b)}"))
+        shutil.rmtree(p["out"], ignore_errors=True)
+        sp.done("transfer", f"{up['files']} file(s)")
+        sp.begin("process", "waiting for NOMAD")
+        st = self.client.wait_processed(r["upload_id"], timeout=1800)
+        (sp.warn if st.get("errors") else sp.done)("process", str(st.get("process_status") or "done"))
+        self.w_result.value = _ok(f"✔ converted here: {ok} NXem file(s) added to folder {p['folder']}", not bad)
+        if bad:
+            self.w_retry_box.layout.display = ""
 
     def _add_coauthors(self, uid, meta):
         """Users of the data set with a NOMAD account -> coauthors of the upload.  Returns a note for the status."""
@@ -1722,16 +1846,25 @@ class App:
         names = [u.get("name") or u["nomad_user_id"] for u in meta["users"] if u.get("nomad_user_id") in new]
         return f"<br><small>co-authors of the project now: {html.escape(', '.join(names))}</small>"
 
-    def _poll_action(self, iid, every=5, timeout=24 * 3600):
+    def _poll_action(self, iid, every=5, timeout=24 * 3600, limit=None):
+        """Follow the action until it ends.  Returns its final status, 'STOPPED' (the user stopped it), 'LIMIT'
+        (stopped after ``limit`` seconds) or None (still running after ``timeout``)."""
         self._action_msg = ""
         t0 = time.time()
         while time.time() - t0 < timeout:
+            over = limit and time.time() - t0 > limit
+            if self._stop_req.is_set() or over:
+                try:
+                    self.client.stop_action(iid)
+                except NomadError as e:
+                    self.log(f"stopping action {iid}: {e}")
+                return "LIMIT" if over and not self._stop_req.is_set() else "STOPPED"
             try:
                 s = self.client.action_status(iid)
             except NomadError as e:
                 self.w_result.value = _ok(f"status of the action: {e}", False)
                 return
-            if s in ("COMPLETED", "FAILED", "TERMINATED", "CANCELED", "CANCELLED", "TIMED_OUT"):
+            if s in ("COMPLETED", "FAILED", "TERMINATED", "CANCELED", "CANCELLED", "TIMED_OUT", "STOPPED"):
                 txt = ""
                 try:
                     res = self.client.action_result(iid) or {}
@@ -1750,7 +1883,15 @@ class App:
                                    f"({time.time() - t0:.0f} s)</i>")
             if self.steps.has("action"):
                 self.steps.update("action", None, f"{s.lower()} on a NOMAD worker")
-            time.sleep(every)
+            for _ in range(int(every * 10)):
+                if self._stop_req.is_set():
+                    break
+                time.sleep(0.1)
+
+
+def ingest_stopped():
+    from .ingest import StoppedError
+    return StoppedError
 
 
 def api_url_candidates(url):

@@ -159,3 +159,28 @@ def test_colour_image_with_annotation(tmp_path):
         assert abs(int(g1[30, 30]) - int(grey[30, 30])) <= 1          # grey pixels unchanged
         assert int(np.asarray(g2).sum()) == 110 and g2[10, 5] == 1
         assert b"RGB converted to grey" in m["event1/image1/process/input/context"][()]
+
+
+def test_resaved_tiff_takes_the_pixel_size_of_its_original(tmp_path):
+    """An ImageJ TIFF re-saved by Photoshop (72 dpi, ImageJ description kept): pixel size from the original."""
+    import numpy as np
+    import tifffile
+
+    from emingest import formats
+    img = (np.arange(64 * 80) % 251).astype(np.uint8).reshape(64, 80)
+    tifffile.imwrite(tmp_path / "slice0031.tif", img, imagej=True, resolution=(1 / 0.007, 1 / 0.007),
+                     metadata={"unit": "micron"})
+    rgb = np.stack([img] * 3, axis=-1)
+    rgb[10, 5:40] = (255, 0, 0)
+    tifffile.imwrite(tmp_path / "slice0031_Basalamina.tif", rgb, photometric="rgb", resolution=(72, 72),
+                     resolutionunit="INCH", software="Adobe Photoshop 26.9 (Windows)",
+                     description="ImageJ=1.54f\nunit=micron\n")
+    _, sigs = formats.read_signals(str(tmp_path / "slice0031_Basalamina.tif"), lazy=False)
+    assert len(sigs) == 2                                   # grey + annotation mask
+    for s in sigs:
+        sp = [a for a in s["axes"] if not a.get("navigate")]
+        assert all(abs(a["scale"] - 0.007) < 1e-6 for a in sp), sp
+        assert "slice0031.tif" in s["calibration"]
+    (tmp_path / "slice0031.tif").unlink()                    # no original: uncalibrated, with a note
+    _, sigs = formats.read_signals(str(tmp_path / "slice0031_Basalamina.tif"), lazy=False)
+    assert all(a["scale"] == 1.0 for a in sigs[0]["axes"]) and "uncalibrated" in sigs[0]["calibration"]

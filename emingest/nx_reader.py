@@ -159,6 +159,8 @@ def write_signal(template, signal, event, source, checksum, kind="", plugin="", 
         ctx += ", calibrated from the OME header"
     if signal.get("colour"):
         ctx += f"; {signal['colour']}"
+    if signal.get("calibration"):
+        ctx += f"; {signal['calibration']}"
     template[f"{src_grp}/PROCESS[process]/input/context"] = ctx
     # required by NXem: the detector of the form, else "unknown"
     template[f"{src_grp}/PROCESS[process]/detector_identifier"] = detector or "unknown"

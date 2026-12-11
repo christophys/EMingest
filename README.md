@@ -177,6 +177,15 @@ action (it converts them there) and without conversion. Files that are already i
 
 With the action, the files are uploaded first and converted on a NOMAD worker afterwards.
 
+**Stopping and retrying the conversion:** *Stop conversion* (next to *Upload to NOMAD*) ends a running conversion —
+here (the converter process is ended; nothing is uploaded) or on the NOMAD worker (the action is stopped; the files
+stay in the project). After a stopped or failed action two buttons appear: *Convert here instead* converts the data
+set in the dashboard and adds the NXem files, the updated ELN entry and the conversion workflow to the same folder
+of the project (the data files are not uploaded again), and *Retry on a NOMAD worker* starts the action again.
+If the worker needs longer than the time limit (default 30 min, `EMINGEST_ACTION_LIMIT_MIN`; 0: wait), the action
+is stopped and the data set is converted here automatically. A conversion that never starts usually means that no
+worker runs the actions: on a development installation start one with `uv run poe cpuworker`.
+
 What ends up in the NOMAD project:
 
 ```
@@ -259,6 +268,9 @@ TIFFs with an OME-XML header (`ImageDescription`) are read with rosettasciio and
 **Colour images** (e.g. a TEM image saved as RGB after drawing a coloured outline on it in Photoshop): NeXus
 stores numbers, not RGB triples, so the image is written as grey image (luminance) and the coloured pixels
 (channels differing by more than 30 of 255) as a second image, a mask of the annotation (1 = annotated).
+An image editor that re-saves an ImageJ TIFF replaces its pixel size (e.g. by 72 dpi); EMingest notices this and
+takes the pixel size of the original next to it (`x0031.tif` for `x0031_Basalamina.tif`, same image size), or
+writes the image uncalibrated (in pixels) with a note.
 
 Dates without a time zone (most microscopes) are taken as local time of `EMINGEST_TIMEZONE` (default
 `Europe/Berlin`; the server's containers run in UTC).

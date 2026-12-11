@@ -333,3 +333,75 @@ def test_connect_accepts_the_nomad_address(mock, tmp_path):
     app.w_nm_custom.value, app.w_nm_token.value = root + "/", TOKEN
     assert app.connect(), app.w_banner.value
     assert app.client.url.endswith("/api/v1")
+
+
+def test_action_stop_limit_and_retry(mock, tem_files, tmp_path, monkeypatch):
+    """A conversion on the NOMAD worker that hangs: stopped by the time limit (then converted here), stopped by
+    the user, and retried there or here."""
+    starts, stops, status = [], [], {"s": "RUNNING"}
+
+    def start(q, b):
+        starts.append(json.loads(b))
+        return 200, {"action_instance_id": f"inst-{len(starts)}"}
+    mock.extra[("POST", f"actions/{ACTION_ID}/start")] = start
+    for i in range(1, 6):
+        mock.extra[("GET", f"actions/inst-{i}/status")] = lambda q, b: (200, {"status": status["s"]})
+        mock.extra[("GET", f"actions/inst-{i}/result")] = lambda q, b: (200, {"message": "converted"})
+        mock.extra[("POST", f"actions/inst-{i}/stop")] = lambda q, b, i=i: (stops.append(i), (200, {}))[1]
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN, in_nomad=True)
+    assert app.connect()
+    app.add_local(os.path.join(tem_files, "eels.msa"))
+    app.wait_inspected()
+    app.w_force.value = True
+    app.w_conv.value = "action"
+    app.w_folder.value = "tem/hang"
+    app.project.w_sel.value = "U1"
+    app.w_action_limit.value = 0
+    import emingest.app as ea
+    orig = ea.App._poll_action
+
+    def fast(self, iid, every=5, timeout=60, limit=None):                # poll fast; limit 0.5 s
+        return orig(self, iid, every=0.1, timeout=timeout, limit=0.5 if limit else None)
+    monkeypatch.setattr(ea.App, "_poll_action", fast)
+    # 1. the user stops the hanging action -> retry buttons
+    import threading
+    th = threading.Thread(target=app.push)
+    th.start()
+    for _ in range(200):
+        if starts:
+            break
+        time.sleep(0.05)
+    time.sleep(0.5)
+    assert not app.w_stop.disabled
+    app.stop_conversion()
+    th.join(20)
+    assert stops == [1] and app.w_retry_box.layout.display == "" and "stopped" in app.w_result.value
+    assert not any(p.endswith(".nxs") for p in mock.uploads["U1"])
+    # 2. retry on the worker, which now completes
+    status["s"] = "COMPLETED"
+    app.retry("action")
+    assert len(starts) == 2 and starts[1] == starts[0] and app.steps._get("action")["state"] == "done"
+    # 3. retry here: the NXem file is added, the data file is not uploaded again
+    n_bodies = len(mock.bodies)
+    app.retry("local")
+    nx = [p for p in mock.uploads["U1"] if p.startswith("tem/hang/") and p.endswith(".nxs")]
+    assert nx and len(mock.bodies) == n_bodies + 1, app.w_push_status.value
+    assert "converted here" in app.w_result.value
+    # 4. the time limit: stopped after the limit, then converted here automatically
+    status["s"] = "RUNNING"
+    for p in nx:
+        del mock.uploads["U1"][p]
+    app.w_action_limit.value = 1
+    app.push()
+    assert stops[-1] == len(starts) and app.steps._get("action")["state"] == "warning"
+    assert any(p.startswith("tem/hang/") and p.endswith(".nxs") for p in mock.uploads["U1"])
+
+
+def test_local_conversion_can_be_stopped(tmp_path, tem_files):
+    from emingest import convert
+    slow = tmp_path / "slow.py"
+    slow.write_text("import time\ntime.sleep(30)\n")
+    t0 = time.time()
+    rc, _log, why = convert._run([__import__("sys").executable, str(slow)], dict(os.environ),
+                                 stop=lambda: time.time() - t0 > 0.5)
+    assert why == "stopped" and time.time() - t0 < 5

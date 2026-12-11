@@ -66,8 +66,30 @@ def _summary(log):
     return warn, err
 
 
-def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=None):
-    """Convert one group.  Returns dict(inputs, output, status ok|failed|skipped, message, warnings, log)."""
+def _run(cmd, env, timeout=None, stop=None, poll=0.5):
+    """Run the converter child process; kill it on time-out or when ``stop()`` -> True.
+    Returns (returncode, log, why) with why '' | 'timeout' | 'stopped'."""
+    import tempfile
+    with tempfile.TemporaryFile(mode="w+") as buf:
+        p = subprocess.Popen(cmd, stdout=buf, stderr=subprocess.STDOUT, text=True, env=env)
+        t0, why = time.time(), ""
+        while p.poll() is None:
+            if timeout and time.time() - t0 > timeout:
+                why = "timeout"
+            elif stop and stop():
+                why = "stopped"
+            if why:
+                p.kill()
+                p.wait()
+                break
+            time.sleep(poll)
+        buf.seek(0)
+        return p.returncode, buf.read(), why
+
+
+def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=None, stop=None):
+    """Convert one group.  Returns dict(inputs, output, status ok|failed|skipped|stopped, message, warnings, log).
+    ``stop()`` -> True kills the running conversion (isolate=True) and gives status 'stopped'."""
     files = [str(f) for f in files]
     res = {"inputs": files, "output": output, "status": "failed", "message": "", "warnings": 0, "log": "",
            "runtime_s": 0.0}
@@ -83,13 +105,16 @@ def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=No
         env = dict(os.environ)
         here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         env["PYTHONPATH"] = here + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
-        try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
-            log = (p.stdout or "") + (p.stderr or "")
-            ok = p.returncode == 0 and os.path.isfile(output)
-        except subprocess.TimeoutExpired as e:
-            log = f"time-out after {timeout} s\n" + str(e.stdout or "")
-            ok = False
+        rc, log, why = _run(cmd, env, timeout=timeout, stop=stop)
+        ok = rc == 0 and not why and os.path.isfile(output)
+        if why == "timeout":
+            log = f"time-out after {timeout} s\n" + log
+        elif why == "stopped":
+            if os.path.isfile(output):
+                os.remove(output)
+            res.update(status="stopped", message="stopped by the user", log=log[-20000:],
+                       runtime_s=round(time.time() - t0, 1))
+            return res
     else:
         import io
         import logging
@@ -156,7 +181,9 @@ def convert_all(paths, eln_yaml, out_dir, callback=None, stop=None, isolate=True
         if callback:
             callback(i, len(groups), os.path.basename(g[0]))
         results.append(convert_group(g, eln_yaml, os.path.join(out_dir, n), isolate=isolate, timeout=timeout,
-                                     max_gb=max_gb))
+                                     max_gb=max_gb, stop=stop))
+        if results[-1]["status"] == "stopped":
+            break
     if callback:
         callback(len(groups), len(groups), "")
     return results

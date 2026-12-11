@@ -28,7 +28,8 @@ server in a child process of the NOMAD app behind a small proxy.
 Environment variables of the NOMAD app (all optional): `EMINGEST_ELABFTW_URL` (elabFTW server preselected in
 tab 3), `EMINGEST_NOMAD_API` (API address the dashboard uses, default: this NOMAD), `EMINGEST_DASHBOARD_URL`
 (serve the app elsewhere and only link it from NOMAD), `EMINGEST_TIMEZONE` (time zone of dates without one, e.g. in
-OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_WAIT_PROCESSING_S` (how long an upload waits while NOMAD still processes the
+OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_ACTION_LIMIT_MIN` (default time limit in minutes for the conversion action, after which the dashboard
+stops it and converts here; 0: no limit). `EMINGEST_WAIT_PROCESSING_S` (how long an upload waits while NOMAD still processes the
 project and refuses new files with "blocked by another process"; default 1800 s). `EMINGEST_LOCAL_ROOTS` (folders of the NOMAD
 server, separated by `:`, from which the dashboard may read `.eln` exports and acquisition folders — none by default;
 other computers are reached over SSH), `EMINGEST_PATH_MAP` (default path mapping of acquisition folders,

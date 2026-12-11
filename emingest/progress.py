@@ -42,6 +42,15 @@ class StepProgress:
             self.t0 = time.time()
         self.render(force=True)
 
+    def add(self, key, label, weight=1.0):
+        """Append a step (e.g. a retry that was not planned)."""
+        with self._lock:
+            if self.t0 is None:
+                self.t0 = time.time()
+            self.steps.append(dict(key=key, label=label, weight=float(weight), state="pending", detail="", frac=None,
+                                   t0=None, t1=None))
+        self.render(force=True)
+
     def _get(self, key):
         for s in self.steps:
             if s["key"] == key:

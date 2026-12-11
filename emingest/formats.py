@@ -208,6 +208,78 @@ def split_rgb(signal):
     return out
 
 
+EDITORS = ("photoshop", "gimp", "paint.net", "affinity", "corel")
+
+
+def _tiff_editor(path):
+    """Name of the image editor that last saved this TIFF, if its pixel size cannot be trusted, else ''.
+
+    An image editor that re-saves an ImageJ TIFF keeps ImageJ's description (``unit=micron``) but writes its own
+    resolution (e.g. 72 dpi): rosettasciio then reads 1/72 µm per pixel."""
+    if not path.lower().endswith((".tif", ".tiff")):
+        return ""
+    try:
+        import tifffile
+        with tifffile.TiffFile(path) as t:
+            tags = t.pages[0].tags
+            sw = str(tags["Software"].value) if "Software" in tags else ""
+            desc = str(tags["ImageDescription"].value) if "ImageDescription" in tags else ""
+            unit = tags["ResolutionUnit"].value if "ResolutionUnit" in tags else 1
+    except Exception:  # noqa: BLE001
+        return ""
+    if any(e in sw.lower() for e in EDITORS) and "unit=" in desc and int(unit) != 1:
+        return sw
+    return ""
+
+
+def _sibling_original(path):
+    """The original of an edited copy: a TIFF in the same folder whose name is the start of this file's name
+    (``x0031_Basalamina.tif`` -> ``x0031.tif``), longest match first."""
+    d, name = os.path.split(path)
+    stem = os.path.splitext(name)[0]
+    best = ""
+    for f in os.listdir(d or "."):
+        st, ext = os.path.splitext(f)
+        if f != name and ext.lower() in (".tif", ".tiff") and stem.startswith(st) and len(st) > len(best) \
+                and len(st) >= 4:
+            best = st
+            cand = os.path.join(d, f)
+    return cand if best else ""
+
+
+def fix_resaved_calibration(path, sigs):
+    """Repair the pixel size of a TIFF re-saved by an image editor (see _tiff_editor): take the axes of the
+    original next to it (same image size); without one the image is marked uncalibrated (pixels).  Sets
+    ``calibration`` on the signals (a note for the user and the NeXus file)."""
+    editor = _tiff_editor(path)
+    if not editor:
+        return
+    orig = _sibling_original(path)
+    axes_from = None
+    if orig and not _tiff_editor(orig):
+        try:
+            _, osigs = read_signals(orig, lazy=True)
+            axes_from = osigs[0].get("axes")
+            oshape = tuple(_shape(osigs[0]))
+            for x in osigs:
+                _close(x)
+        except Exception:  # noqa: BLE001
+            axes_from = None
+    for s in sigs:
+        axes = s.get("axes") or []
+        sp = [a for a in axes if not a.get("navigate")]
+        if axes_from and tuple(_shape(s))[:2] == oshape[:2] and len(axes_from) == len(axes):
+            for a, b in zip(axes, axes_from):
+                a.update(scale=b.get("scale", 1), offset=b.get("offset", 0), units=b.get("units", ""))
+            s["calibration"] = (f"pixel size taken from {os.path.basename(orig)} (this file was re-saved by "
+                                f"{editor.split('(')[0].strip()}, which replaced it)")
+        else:
+            for a in sp:
+                a.update(scale=1.0, offset=0.0, units="")
+            s["calibration"] = (f"uncalibrated: re-saved by {editor.split('(')[0].strip()}, which replaced the "
+                                "pixel size (put the original next to it to take its pixel size)")
+
+
 def read_signals(path, lazy=True):
     """rosettasciio signal dicts of the file (first plugin that reads it).  Returns (plugin_name, signals)."""
     if nion.is_nion(path):
@@ -226,6 +298,7 @@ def read_signals(path, lazy=True):
                 if omx:
                     for s in sigs:
                         s["ome_cut"] = ome.apply(s, omx)
+                fix_resaved_calibration(path, sigs)      # TIFF re-saved by an image editor: scale lost
                 out = []
                 for s in sigs:                           # colour images (e.g. annotated in Photoshop): grey + mask
                     out += split_rgb(s)
@@ -300,6 +373,8 @@ def inspect_file(path, max_eager_mb=200):
         if s.get("ome"):
             info["metadata"].update({k: v for k, v in ome.hints(s["ome"]).items() if k not in info["metadata"]})
             info["note"] = ome.note(s["ome"]) + (", data bar removed" if s.get("ome_cut") else "")
+        if s.get("calibration"):
+            info["note"] = (info["note"] + "; " if info["note"] else "") + s["calibration"]
         if s.get("colour"):                              # RGB: grey image (+ annotation mask)
             masks = [x for x in sigs if x is not s and x.get("colour")]
             import numpy as np
