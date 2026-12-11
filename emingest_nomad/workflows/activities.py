@@ -175,7 +175,16 @@ def convert_files(args: list) -> dict:
     arch = eln.write_conversion(os.path.join(st.work_dir, "archives"), st.name, results,
                                 st.data_files or [p for g in st.groups for p in g], prefix=st.prefix,
                                 eln_entry=st.eln_entry)
-    return {"nxem": nxem, "archives": list(arch.values()), "results": results}
+    archives = list(arch.values())
+    if st.eln_entry:                       # the measurement entry gets its results (NXem files)
+        try:
+            src = get_backend().local_path(data.upload_id, st.eln_entry, os.path.join(st.work_dir, "meta"))
+            upd = eln.add_results(src, os.path.join(st.work_dir, "archives", os.path.basename(st.eln_entry)), results)
+            if upd:
+                archives.append(upd)
+        except Exception:  # noqa: BLE001  -- the conversion itself is done
+            pass
+    return {"nxem": nxem, "archives": archives, "results": results}
 
 
 @activity.defn

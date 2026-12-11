@@ -280,6 +280,32 @@ def fix_resaved_calibration(path, sigs):
                                 "pixel size (put the original next to it to take its pixel size)")
 
 
+def prefer_generic(path):
+    """Reason to read a file with EMingest's generic path although pynxtools-em accepts its suffix ('' = use the
+    vendor parser): TIFFs whose calibration EMingest has to work out itself (OME-TIFF with data bar, colour images,
+    TIFFs re-saved by an image editor, ImageJ TIFFs) -- pynxtools-em's TIFF parsers would take some of them for
+    vendor files (e.g. its JEOL parser accepts any TIFF with tags 270-272)."""
+    n = path.lower()
+    if not n.endswith((".tif", ".tiff")):
+        return ""
+    try:
+        if ome.read(path):
+            return "OME-TIFF: calibration, data bar and acquisition metadata from the OME header"
+        if _tiff_editor(path):
+            return "TIFF re-saved by an image editor"
+        import tifffile
+        with tifffile.TiffFile(path) as t:
+            p = t.pages[0]
+            if p.samplesperpixel >= 3:
+                return "colour TIFF (grey image + annotation mask)"
+            desc = str(p.tags["ImageDescription"].value) if "ImageDescription" in p.tags else ""
+            if t.is_imagej or desc.startswith("ImageJ="):
+                return "ImageJ TIFF (calibration from ImageJ)"
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 def read_signals(path, lazy=True):
     """rosettasciio signal dicts of the file (first plugin that reads it).  Returns (plugin_name, signals)."""
     if nion.is_nion(path):

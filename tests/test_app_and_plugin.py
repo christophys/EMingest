@@ -50,7 +50,13 @@ def test_app_local_conversion_and_upload(mock, tem_files, tmp_path):
         assert f"{f}/{n}" in up, n                                        # NXem files: main folder
     assert not any("/nxem/" in p for p in up)
     eln = yaml.safe_load(up[f"{f}/STO_session.archive.yaml"])["data"]
-    assert eln["m_def"].endswith("ELNMeasurement") and "FIB lift-out" in eln["description"]   # core schema
+    assert eln["m_def"].endswith("ELNMeasurement")                                          # core schema
+    smp = yaml.safe_load(up[f"{f}/STO_session.sample.archive.yaml"])["data"]            # base section CompositeSystem
+    assert smp["m_def"].endswith("ELNSample") and "FIB lift-out" in smp["description"]
+    assert {c["element"] for c in smp["elemental_composition"]} == {"Sr", "Ti", "O"}
+    assert eln["samples"][0]["reference"].endswith("STO_session.sample.archive.yaml#/data")
+    assert eln["instruments"][0]["reference"].endswith("STO_session.instrument.archive.yaml#/data")
+    assert [r["name"] for r in eln["results"]] and all(r["name"].endswith(".nxs") for r in eln["results"])
     assert "<svg" in app.w_result.value and "✔ ok" in app.w_result.value
     assert not [d for d in os.listdir(tmp_path / "w") if d.startswith("out_")]
 
@@ -102,8 +108,10 @@ def test_app_elabftw_import_and_action(mock, elab_server, tem_files, tmp_path):
             "tem/elab42/STO_EELS_session.archive.yaml"} <= set(mock.uploads[new])
     eln = yaml.safe_load(mock.uploads[new]["tem/elab42/STO_EELS_session.archive.yaml"])["data"]
     assert eln["m_def"] == "emingest_nomad.schema_packages.tem.ELNTEMExperiment"
-    assert eln["elabftw_entry"].endswith("experiments.php?mode=view&id=42") and eln["sample_info"]["name"] == \
+    assert eln["elabftw_entry"].endswith("experiments.php?mode=view&id=42") and eln["samples"][0]["name"] == \
         "STO lamella 12"
+    smp = yaml.safe_load(mock.uploads[new]["tem/elab42/STO_EELS_session.sample.archive.yaml"])["data"]
+    assert smp["m_def"] == "emingest_nomad.schema_packages.tem.TEMSample" and smp["name"] == "STO lamella 12"
     assert started == [{"data": {"upload_id": new, "folder": "tem/elab42",
                                  "files": ["tem/elab42/original_data/eels.msa", "tem/elab42/original_data/notes.txt"],
                                  "output_folder": "tem/elab42",

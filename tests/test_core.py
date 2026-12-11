@@ -135,20 +135,39 @@ def test_eln_archives_parse_in_nomad(tem_files, tmp_path):
     fl = [dict(path="tem/s1/" + i["name"], kind=i["kind"], format=i["format"], shape=i["shape"], size=i["size"],
                note=i["note"]) for i in infos]
     p = eln.write_eln(str(tmp_path), "s1", m, fl, prefix="tem/s1")
-    a = parse(p["eln"])[0]
+    arch = yaml.safe_load(open(p["eln"]))
+    assert arch["data"]["samples"][0] == {"name": m["sample"]["name"], "lab_id": m["sample"]["identifier_sample"],
+                                          "reference": "../upload/archive/mainfile/tem/s1/s1.sample.archive.yaml#/data"}
+    for x in arch["data"]["samples"] + arch["data"]["instruments"]:
+        x.pop("reference")                               # (references need an upload; checked in the app tests)
+    with open(tmp_path / "e.archive.yaml", "w") as f:
+        yaml.safe_dump(arch, f)
+    a = parse(str(tmp_path / "e.archive.yaml"))[0]
     normalize_all(a)
     d = a.data
     assert d.m_def.name == "ELNTEMExperiment" and d.name == "STO session" and d.method
-    assert d.description == "<p>EELS and 4D-STEM of <b>SrTiO3</b></p>" and d.sample_info.history.startswith("<p>FIB")
-    assert d.instrument_info.acceleration_voltage.to("kV").magnitude == pytest.approx(300)
+    assert d.description == "<p>EELS and 4D-STEM of <b>SrTiO3</b></p>" and not d.sample_info
+    assert d.samples[0].lab_id == m["sample"]["identifier_sample"] and d.instruments[0].name
     assert [f.kind for f in d.data_files] == [KINDS[n] for n in sorted(KINDS)] and d.data_files[0].file.startswith(
         "tem/s1/")
     assert d.users[0].orcid == "https://orcid.org/0000-0002-1825-0097" and d.eln_data_file == "tem/s1/s1.eln_data.yaml"
     assert d.elabftw_entry.endswith("id=4")
+    # the specimen and the microscope: base sections CompositeSystem and Instrument
+    sa = parse(p["sample"])[0]
+    normalize_all(sa)
+    s_ = sa.data
+    assert s_.m_def.name == "TEMSample" and s_.description.startswith("<p>FIB") and s_.lab_id
+    assert {c.element for c in s_.elemental_composition} == {"Sr", "Ti", "O"}
+    assert "CompositeSystem" in [b.name for b in s_.m_def.all_base_sections]
+    ia = parse(p["instrument"])[0]
+    normalize_all(ia)
+    assert ia.data.m_def.name == "TEMInstrument" and ia.data.acceleration_voltage.to("kV").magnitude == \
+        pytest.approx(300) and "Instrument" in [b.name for b in ia.data.m_def.all_base_sections]
     # core schema (plugin not installed on the target NOMAD)
     pc = eln.write_eln(str(tmp_path / "core"), "s1", m, fl, prefix="tem/s1", schema="core")
-    a = parse(pc["eln"])[0]
-    assert a.data.m_def.name == "ELNMeasurement" and "FIB lift-out" in a.data.description
+    a = parse(pc["sample"])[0]
+    assert a.data.m_def.name == "ELNSample" and "FIB lift-out" in a.data.description
+    assert parse(pc["instrument"])[0].data.m_def.name == "ELNInstrument"
     # conversion record and workflow
     res = [{"inputs": ["tem/s1/si.hspy"], "output": "tem/s1/nxem/si.nxs", "status": "ok", "message": "valid",
             "warnings": 0, "runtime_s": 1.0},
@@ -171,7 +190,9 @@ def test_eln_archives_parse_in_nomad(tem_files, tmp_path):
     assert wf["tasks"][1]["outputs"][0]["section"].endswith("s1.nxem.archive.yaml#/data/conversions/1")
     assert len(wf["tasks"]) == 2 and wf["inputs"][0]["name"] == "metadata (ELN)"   # (references need an upload)
     assert "<svg" in eln.preview_svg(q["workflow"])
-    back = eln.meta_from_archive(yaml.safe_load(open(p["eln"])))
+    files = {eln._ref_path(f"../upload/archive/mainfile/tem/s1/{os.path.basename(v)}"): v for v in p.values()}
+    back = eln.meta_from_archive(yaml.safe_load(open(p["eln"])),
+                                 resolve=lambda ref: yaml.safe_load(open(files[eln._ref_path(ref)])))
     assert back["sample"]["history"].startswith("<p>FIB") and back["instrument"]["voltage_kV"] == 300
 
 

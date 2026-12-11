@@ -87,6 +87,15 @@ def _run(cmd, env, timeout=None, stop=None, poll=0.5):
         return p.returncode, buf.read(), why
 
 
+def reader_of(log):
+    """Which reader converted the file (from the 'tem reader: route=...' line of the log): dict(reader, route,
+    fallback_reason)."""
+    m = re.search(r"tem reader: route=(\w+) reader=([\w-]+)(?: reason=(.*))?", log or "")
+    if not m:
+        return {}
+    return {"route": m.group(1), "reader": m.group(2), "fallback_reason": (m.group(3) or "").strip()}
+
+
 def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=None, stop=None):
     """Convert one group.  Returns dict(inputs, output, status ok|failed|skipped|stopped, message, warnings, log).
     ``stop()`` -> True kills the running conversion (isolate=True) and gives status 'stopped'."""
@@ -135,9 +144,12 @@ def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=No
                 lg.removeHandler(h)
         log = buf.getvalue()
     warn, err = _summary(log)
-    res.update(log=log[-20000:], warnings=len(warn), runtime_s=round(time.time() - t0, 1))
+    res.update(log=log[-20000:], warnings=len(warn), runtime_s=round(time.time() - t0, 1), **reader_of(log))
     if ok:
         res.update(status="ok", message=f"{len(warn)} validation warning(s)" if warn else "valid")
+        if res.get("route") == "fallback" and formats.pynxtools_em_accepts(files[0]) and \
+                not formats.prefer_generic(files[0]):
+            res["message"] += (f"; generic reader ({res['fallback_reason']}): acquisition settings not mapped")
     else:
         res.update(message=(err[-1] if err else log.strip().splitlines()[-1] if log.strip() else "failed")[:300])
         if os.path.isfile(output):
@@ -146,10 +158,11 @@ def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=No
 
 
 def output_names(groups, suffix=".nxs"):
-    """Unique NXem names <stem>.nxs for the groups."""
+    """Unique NXem names <stem>.nxs for the groups -- without spaces and special characters (NOMAD's file viewer
+    could not open 'Ceta 290 kx 1142.nxs', validation report)."""
     used, out = set(), []
     for g in groups:
-        st = formats._stem(g[0])
+        st = re.sub(r"[^\w.+-]+", "_", formats._stem(g[0])).strip("_") or "data"
         n, k = st + suffix, 2
         while n.lower() in used:
             n, k = f"{st}_{k}{suffix}", k + 1

@@ -14,8 +14,11 @@ EMingest is a NOMAD plugin (dashboard + action + ELN schema) and a small Python 
    the experiment and the history of the sample — or **import** all of that from **elabFTW**: from a running
    server or from its `.eln` export (also on another computer, over SSH), including **TEM sessions** that link
    sample, microscope and acquisition folder, one at a time or in **batches**;
-3. **store** everything in a NOMAD project, as a NOMAD ELN entry plus the data **converted to NXem**, either
-   right away or by a NOMAD **action** on a worker.
+3. **store** everything in a NOMAD project, built on NOMAD's **base sections** (the session as `Measurement`, the
+   specimen as `CompositeSystem`, the microscope as `Instrument`, shared by all its data sets), plus the data
+   **converted to NXem**, either right away or by a NOMAD **action** on a worker;
+4. or let the **chatbot** (tab 5) guide a first-time user through all of it: it asks the right questions,
+   suggests answers from the files, earlier data sets and a knowledge base that you can extend, and uploads.
 
 The dashboard runs inside NOMAD and uses your NOMAD login; the same app also runs in Jupyter, Voilà or as a
 stand-alone web app.
@@ -122,7 +125,9 @@ follows those links, like tem-provenance's exporter:
   (`identifier_owner`) side by side, the parent sample's elabid, formula, elements from all formulas, **components**
   of multilayer samples (`<name>_formula` / `<name>_space_group` in the *Materials* group), thickness, form,
   preparation date and the reception and preparation record as sample history;
-* the microscope: name, vendor, model, identifier, electron source, capability, high tension.
+* the microscope: name, vendor, model, identifier, electron source, high tension, and its **capabilities** (what it
+  can do, e.g. "STEM, EELS") -- kept as capabilities of the instrument, *not* as the mode of an acquisition, which
+  comes from each data file.
 
 *add the files of the acquisition folder* copies all files of the session's folder into tab 1 — from this computer
 or over SSH; a **path mapping** translates the path recorded in eLabFTW (e.g. `/mnt/storage=user@nas:/data`).
@@ -193,8 +198,14 @@ tem/<session>/
   <file>.nxs                       one NXem file per data file (the main data) — NOMAD shows them as
                                    electron-microscopy entries, opening on the first image / diffraction
                                    pattern / spectrum / 4D-STEM data set
-  <name>.archive.yaml              NOMAD ELN entry (description, sample + history, instrument, users as authors,
-                                   data files with kind / format / shape, link to elabFTW)
+  <name>.archive.yaml              the session: a Measurement (description, samples and instruments as
+                                   references, results = the NXem files, users as authors, data files with
+                                   kind / format / shape, link to elabFTW)
+  <name>.sample.archive.yaml       the specimen: a CompositeSystem (ID as lab_id, elemental composition,
+                                   components, history, preparation date) -- not written if NOMAD already has
+                                   an entry with the specimen's ID: the session refers to that one
+  <name>.instrument.archive.yaml   the microscope: an Instrument (inventory ID / serial number as lab_id) --
+                                   likewise shared by all data sets of the microscope
   <name>.eln_data.yaml             the metadata for pynxtools
   <name>.nxem.archive.yaml         conversion record: which file gave which NXem file, status, warnings
   <name>.workflow.archive.yaml     the workflow shown above
@@ -208,12 +219,50 @@ metadata of their data while it is not published; untick it to list them as auth
 
 ---
 
+## 5 · Chatbot
+
+The **Chatbot** tab guides a first-time user: it asks one thing at a time -- the NOMAD project (or a new one), the
+files, a title for the session, when it took place, the microscope, the specimen (name, ID, composition, form,
+preparation), the aim, the people -- and fills in tabs 1–4. Every question comes with a suggestion where there is
+one, confirmed with one click: time stamps and metadata of the files, the user's NOMAD account, microscopes of
+earlier data sets (metadata templates, instrument entries in NOMAD), the knowledge base. Free answers ("a BaTiO3
+film on SrTiO3, FIB lamella", "ultramicrotome sections, 70 nm, OsO4 and uranyl acetate on 18 Nov") are turned into
+field values by a language model; questions ("what is the physical form?") are answered in between. At the end it
+lists what is still missing, asks for the required fields and starts the upload, whose progress it shows.
+
+![Tab 5: the chatbot](docs/screenshots/08_chatbot.png)
+
+**Language model:** any OpenAI-compatible chat-completions endpoint; by default the HU LLM
+(`https://llm3-compute.cms.hu-berlin.de/v1/chat/completions`, model `llm3`, temperature 0.1). Endpoint, API key,
+model and the maximum number of tokens can be changed in the tab's settings (or `EMINGEST_LLM_URL`,
+`EMINGEST_LLM_KEY`, `EMINGEST_LLM_MODEL`; `EMINGEST_LLM=off` to start without). Without a reachable model the
+dialog still works: answers are taken as typed (formulas and element lists are recognised).
+
+**Knowledge base -- extend it without reinstalling:** the assistant reads YAML files (microscopes with keywords,
+typical specimens with their elements and form, better wording of questions, a glossary) and Markdown notes, which
+it searches for every question (a small keyword RAG), from
+
+* the built-in defaults (`emingest/assistant_kb/`: `knowledge.yaml` shows the format),
+* a folder on the server: `EMINGEST_ASSISTANT_KB_DIR`, by default `.volumes/fs/emingest/assistant` next to the
+  NOMAD files,
+* a **NOMAD project**: put the files into its folder `emingest_assistant/` and give its upload ID in the tab's
+  settings or in `EMINGEST_ASSISTANT_KB_UPLOAD`. Give your group access (co-authors / reviewers), so that the
+  facility staff can keep it up to date; *Reload knowledge* takes changes at once.
+
+---
+
 ## How the NXem conversion works
 
 EMingest registers a pynxtools reader called `tem`:
 
-1. **pynxtools-em** handles every file it knows and keeps the vendor metadata (Thermo Fisher Velox, Gatan, Nion,
-   Bruker, EDAX, Oxford, JEOL, Hitachi, Tescan, Zeiss, MRC + mdoc …);
+1. **pynxtools-em** handles every file it has a vendor parser for and keeps the vendor metadata (Thermo Fisher
+   Velox, Gatan, Nion, Bruker, EDAX, Oxford, JEOL, Hitachi, Tescan, Zeiss, MRC + mdoc …). For **Velox EMD** files
+   EMingest corrects and completes the event metadata of pynxtools-em 0.4.6: optics, stage and scan values in
+   the SI units Velox stores (m, rad, s -- the parser assumed nm, mm, mrad, µm and degrees), the operating mode in
+   words (`TEM BrightField`), the active detector with exposure time and binning, illumination mode and spot
+   size, the data type of the file and the NXdata axis indices (a pull request with the same fixes is prepared
+   for pynxtools-em). Up to 0.5.11 a bug in EMingest made it fall back to step 2 for *every* file, losing these
+   metadata (validation report, December 2026);
 2. for everything else that **rosettasciio** reads (TIA .ser/.emi, Bruker .bcf, Merlin .mib, blockfile, TVIPS,
    DENS, HyperSpy .hspy/.zspy, generic TIFF/PNG …) each signal is written as an NXem event: `image_2d`,
    `image_3d` (focal / tilt / time series), `image_4d` (4D-STEM), `spectrum_0d` … `spectrum_3d` (spectra, line
@@ -224,6 +273,15 @@ EMingest registers a pynxtools reader called `tem`:
    make a separate "identifier" entry for every user;
 5. the default view (`@default` from the file root down to the NXdata group) points to the first data set: the
    image, diffraction pattern, spectrum, series, spectrum image or 4D-STEM data of the first event.
+
+**Provenance in every NXem file:** the reader used and, for the generic path, why
+(`process/input/context`; also in the conversion record and the result table); the source file with its SHA-256;
+the **complete vendor metadata** as JSON in `/entry/noteID[note1]` (linked to the source by its checksum: nothing
+the mapping leaves out is lost); **file values win** over those of the form or eLabFTW -- where they differ (e.g.
+vendor, electron source) the file's value is kept and the difference is listed in a note; the session's nominal
+values never go into the events; the specimen is linked to an event (`eventID/identifier_sample`) only if its
+acquisition time lies within the session. NXem file names contain no spaces (NOMAD's file viewer could not open
+`Ceta 290 kx 1142.nxs`).
 
 With the required and recommended fields filled in, the NXem files validate without warnings. Each file is
 converted in its own process, with limits on size and time, so one broken file does not stop the others.

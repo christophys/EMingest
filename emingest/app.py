@@ -28,6 +28,7 @@ import shutil
 import tempfile
 import threading
 import time
+import json
 import traceback
 
 import base64
@@ -39,6 +40,7 @@ from . import __version__, formats, richtext
 from . import convert as cv
 from . import elabftw as elab
 from . import eln as elnm
+from . import assistant
 from . import meta_templates as mtpl
 from . import metadata as md
 from .nomad import NOMAD_URLS, NomadClient, NomadError
@@ -100,12 +102,14 @@ class App:
     def _build(self, nomad_url, token):
         hdr = W.HTML(f"<h3 style='margin:4px 0'>TEM data &rarr; NOMAD <small style='color:#777'>EMingest "
                      f"{__version__}</small></h3><small>Add files (tab 1), describe them (tab 2, or import from "
-                     f"elabFTW in tab 3) and upload them to NOMAD (tab 4).</small>")
+                     f"elabFTW in tab 3) and upload them to NOMAD (tab 4) &mdash; or let the chatbot (tab 5) "
+                     f"guide you.</small>")
         self.w_log = W.Output(layout=_L(max_height="160px", overflow="auto", border="1px solid #eee"))
         self.tabs = W.Tab(children=[self._files_tab(), self._meta_tab(), self._elab_tab(),
-                                    self._nomad_tab(nomad_url, token)])
-        for i, t in enumerate(["1 · Files", "2 · Metadata", "3 · elabFTW import", "4 · To NOMAD"]):
+                                    self._nomad_tab(nomad_url, token), self._chat_tab()])
+        for i, t in enumerate(["1 · Files", "2 · Metadata", "3 · elabFTW import", "4 · To NOMAD", "5 · Chatbot"]):
             self.tabs.set_title(i, t)
+        self.tabs.observe(lambda ch: ch["new"] == 4 and self.chat_open(), names="selected_index")
         self.ui = W.VBox([hdr, self.w_banner, self.tabs, W.HTML("<small>log</small>"), self.w_log])
         self._refresh_check()
 
@@ -923,12 +927,40 @@ class App:
         try:
             with open(self.files[n]["path"], encoding="utf-8") as f:
                 d = yaml.safe_load(f) or {}
-            new = elnm.meta_from_archive(d) if "data" in d else md.from_eln_data(d)
+            new = elnm.meta_from_archive(d, resolve=self._archive_resolver(self.files[n])) if "data" in d \
+                else md.from_eln_data(d)
         except Exception as e:  # noqa: BLE001
             self.log(f"cannot read {n}: {e}")
             return
         self.set_meta(md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
         self.log(f"metadata taken from {n}")
+
+    def _archive_resolver(self, fi):
+        """resolve(reference) -> archive dict of a sample / instrument entry referenced by an ELN archive: a file of
+        tab 1 with that name, else the file in the NOMAD project (same upload) or the entry of another upload."""
+        def resolve(ref):
+            path = elnm._ref_path(ref)
+            bn = os.path.basename(path) if path else ""
+            with self.lock:
+                loc = self.files.get(bn)
+            try:
+                if loc:
+                    with open(loc["path"], encoding="utf-8") as f:
+                        return yaml.safe_load(f) or {}
+                if not self.client:
+                    return None
+                if path and fi.get("nomad_upload"):
+                    raw = self.client._req("GET", f"/uploads/{fi['nomad_upload']}/raw/{self.client._qp(path)}",
+                                           raw=True)
+                    return yaml.safe_load(raw.decode("utf-8")) or {}
+                m = re.match(r"^\.\./uploads/([^/]+)/archive/([^#]+)", str(ref or ""))
+                if m:
+                    r = self.client._req("GET", f"/entries/{m.group(2)}/archive")
+                    return {"data": ((r.get("data") or {}).get("archive") or {}).get("data") or {}}
+            except Exception as e:  # noqa: BLE001
+                self.log(f"cannot read {bn or ref}: {e}")
+            return None
+        return resolve
 
     # ------------------------------------------------------------------ tab 3: elabFTW
     def _elab_tab(self):
@@ -1362,6 +1394,177 @@ class App:
         self.w_el_dl.value = _ok(f"✔ {len(sel)} attachment(s) added to tab 1")
 
     # ------------------------------------------------------------------ tab 4: NOMAD
+    # ------------------------------------------------------------------ tab 5: chatbot
+    def _chat_tab(self):
+        lab = lambda t: W.HTML(t, layout=_L(width="120px"))  # noqa: E731
+        self.w_chat_log = W.HTML(layout=_L(width="100%"))
+        self.w_chat_scroll = W.Box([self.w_chat_log], layout=_L(border="1px solid #e3e3e3", padding="6px"))
+        self.w_chat_all = W.Checkbox(value=False, indent=False, description="show the whole conversation",
+                                     layout=_L(width="auto"))
+        self.w_chat_all.observe(lambda _ch: self._chat_render(), names="value")
+        self.w_chat_choices = W.HBox(layout=_L(flex_flow="row wrap"))
+        self.w_chat_in = W.Text(placeholder="type an answer or a question, then Enter", continuous_update=False,
+                                layout=_L(width="560px"))
+        self.w_chat_in.observe(self._chat_typed, names="value")
+        b_send = W.Button(description="Send", icon="paper-plane", layout=_L(width="90px"))
+        b_send.on_click(lambda _: self._chat_typed({"new": self.w_chat_in.value}))
+        b_restart = W.Button(description="Start over", icon="refresh", layout=_L(width="120px"))
+        b_restart.on_click(lambda _: self._chat_run(lambda: self.chat.start(), clear=True))
+        # settings: language model and knowledge base
+        llm = assistant.LLM()
+        self.w_llm_url = W.Text(value=llm.url, layout=_L(width="520px"))
+        self.w_llm_key = W.Password(value=llm.key, layout=_L(width="300px"))
+        self.w_llm_model = W.Text(value=llm.model, layout=_L(width="200px"))
+        self.w_llm_tokens = W.IntText(value=llm.max_tokens, layout=_L(width="90px"))
+        self.w_llm_on = W.Checkbox(value=os.environ.get("EMINGEST_LLM", "on") != "off", indent=False,
+                                   description="use the language model (otherwise answers are taken as typed)")
+        b_test = W.Button(description="Test", icon="plug", layout=_L(width="90px"))
+        self.w_llm_status = W.HTML()
+        b_test.on_click(lambda _: threading.Thread(target=self._llm_test, daemon=True).start())
+        self.w_kb_upload = W.Text(value=os.environ.get("EMINGEST_ASSISTANT_KB_UPLOAD", ""),
+                                  placeholder="upload ID of the NOMAD project with the knowledge base",
+                                  layout=_L(width="360px"))
+        b_kb = W.Button(description="Reload knowledge", icon="book", layout=_L(width="170px"))
+        b_kb.on_click(lambda _: threading.Thread(target=self._kb_reload, daemon=True).start())
+        self.w_kb_status = W.HTML()
+        settings = W.VBox([
+            W.HBox([lab("LLM endpoint"), self.w_llm_url]),
+            W.HBox([lab("API key"), self.w_llm_key, W.HTML("&nbsp;model&nbsp;"), self.w_llm_model]),
+            W.HBox([lab("max. tokens"), self.w_llm_tokens, self.w_llm_on, b_test, self.w_llm_status]),
+            W.HBox([lab("knowledge base"), self.w_kb_upload, b_kb]),
+            W.HTML(f"<small>The knowledge base (microscopes, typical specimens, wording of questions, notes in "
+                   f"Markdown) is read from the built-in defaults, the server folder "
+                   f"<code>{html.escape(assistant.server_kb_dir())}</code> and the folder "
+                   f"<code>{assistant.KB_FOLDER}/</code> of the NOMAD project given here (*.yaml, *.md). Extend it "
+                   f"there; <i>Reload knowledge</i> takes the changes without a restart.</small>"),
+            self.w_kb_status])
+        acc = W.Accordion(children=[settings])
+        acc.set_title(0, "Settings: language model and knowledge base")
+        acc.selected_index = None
+        self.chat = assistant.Assistant(_AppContext(self), llm=None, kb=assistant.KnowledgeBase.load(log=self.log),
+                                        log=self.log)
+        self._chat_msgs = []
+        self._chat_started = False
+        intro = W.HTML("<small>The assistant asks for what NOMAD needs to know about your data and fills in "
+                       "tabs 1–4 for you; you can check and change everything there.</small>")
+        return W.VBox([intro, self.w_chat_scroll, self.w_chat_choices,
+                       W.HBox([self.w_chat_in, b_send, b_restart, self.w_chat_all]), self.w_steps, acc])
+
+    def _llm(self):
+        if not self.w_llm_on.value:
+            return None
+        return assistant.LLM(url=self.w_llm_url.value.strip(), key=self.w_llm_key.value,
+                             model=self.w_llm_model.value.strip(), max_tokens=self.w_llm_tokens.value or 400)
+
+    def _llm_test(self):
+        llm = assistant.LLM(url=self.w_llm_url.value.strip(), key=self.w_llm_key.value,
+                            model=self.w_llm_model.value.strip(), max_tokens=20, timeout=20)
+        self.w_llm_status.value = "<i>…</i>"
+        try:
+            a = llm.chat("Answer with the single word OK.", "Are you there?")
+            self.w_llm_status.value = _ok(f"✔ answers ({a[:30]})")
+        except assistant.LLMError as e:
+            self.w_llm_status.value = _ok(str(e), False)
+
+    def _kb_reload(self):
+        kb = assistant.KnowledgeBase.load(client=self.client, upload_id=self.w_kb_upload.value.strip() or None,
+                                          log=self.log)
+        self.chat.kb = kb
+        self.w_kb_status.value = (f"<small>{len(kb.data['instruments'])} microscope(s), "
+                                  f"{len(kb.data['sample_types'])} specimen type(s), {len(kb.chunks)} note(s) from "
+                                  f"{len(kb.sources)} file(s)</small>")
+
+    def chat_open(self):
+        """Start the dialog (when the tab is opened for the first time)."""
+        if not self._chat_started:
+            self._chat_started = True
+            if self.client and self.w_kb_upload.value.strip():
+                self._kb_reload()
+            self._chat_run(lambda: self.chat.start(), clear=True)
+
+    def _chat_typed(self, ch):
+        text = str(ch.get("new") or "").strip()
+        if not text or getattr(self, "_chat_clearing", False):
+            return
+        self._chat_clearing = True
+        self.w_chat_in.value = ""
+        self._chat_clearing = False
+        self._chat_run(lambda: self.chat.say(text))
+
+    def _chat_run(self, fn, clear=False):
+        def run():
+            self.chat.llm = self._llm()
+            if clear:
+                self._chat_msgs = []
+            self._chat_render(thinking=True)
+            try:
+                self._chat_msgs = list(self.chat.history) if clear else self._chat_msgs
+                fn()
+            except Exception as e:  # noqa: BLE001
+                self.chat._bot(f"Something went wrong: {html.escape(str(e))}")
+                self.log(traceback.format_exc())
+            self._chat_msgs = list(self.chat.history)
+            self._chat_render()
+        threading.Thread(target=run, daemon=True).start()
+
+    def _chat_render(self, thinking=False):
+        parts = []
+        msgs = self._chat_msgs
+        n_last = 8
+        if len(msgs) > n_last and not self.w_chat_all.value:          # the latest messages (no scrolling needed)
+            parts.append(f"<div style='color:#999;font-size:12px'>… {len(msgs) - n_last} earlier message(s)</div>")
+            msgs = msgs[-n_last:]
+        for m in msgs:
+            if m["role"] == "user":
+                parts.append(f"<div style='text-align:right;margin:4px 0'><span style='display:inline-block;"
+                             f"background:#e3f0fb;border-radius:12px;padding:5px 10px;max-width:75%'>{m['html']}"
+                             f"</span></div>")
+            else:
+                parts.append(f"<div style='margin:4px 0'><span style='display:inline-block;background:#f4f4f4;"
+                             f"border-radius:12px;padding:5px 10px;max-width:85%'>🤖 {m['html']}</span></div>")
+        if thinking:
+            parts.append("<div style='color:#999;margin:4px 0'>🤖 …</div>")
+        self.w_chat_log.value = "".join(parts)
+        last = self._chat_msgs[-1] if self._chat_msgs and not thinking else None
+        btns = []
+        for label, value in (last or {}).get("choices") or []:
+            b = W.Button(description=str(label)[:40], tooltip=str(label), layout=_L(width="auto", margin="2px"))
+            b.on_click(lambda _b, v=value, lb=label: self._chat_run(lambda: self.chat.choose(v, lb)))
+            btns.append(b)
+        self.w_chat_choices.children = btns
+
+    def _known_instruments(self):
+        """Microscopes of earlier data sets: the user's and shared metadata templates, and the instrument entries
+        in NOMAD (base section Instrument)."""
+        out = []
+        u = self._tpl_user()
+        try:
+            for t in mtpl.listing(u[0]) if u else []:
+                ins = (mtpl.load(t["path"])[0] or {}).get("instrument") or {}
+                if ins.get("model") or ins.get("name"):
+                    out.append(dict(ins))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"templates: {e}")
+        if self.client:
+            try:
+                body = {"owner": "visible", "query": {"results.eln.sections:any": ["TEMInstrument", "ELNInstrument"]},
+                        "pagination": {"page_size": 20}, "required": {"data": "*"}}
+                r = self.client._req("POST", "/entries/archive/query", data=json.dumps(body).encode(),
+                                     ctype="application/json")
+                for d in r.get("data") or []:
+                    a = ((d.get("archive") or {}).get("data") or {})
+                    ins = {k: a.get(k) for k in ("name", "vendor", "model", "type", "emitter_type", "capabilities",
+                                                 "detectors", "serial_number", "location") if a.get(k)}
+                    if a.get("lab_id"):
+                        ins["identifier"] = a["lab_id"]
+                    if a.get("acceleration_voltage"):
+                        ins["voltage_kV"] = float(a["acceleration_voltage"]) / 1e3
+                    if ins:
+                        out.append(ins)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"instrument entries in NOMAD: {e}")
+        return out
+
     def _nomad_tab(self, nomad_url, token):
         self.w_banner = W.HTML()
         self.w_nm_url = W.Dropdown(options=[("NOMAD (central)", "production"), ("NOMAD test", "test"),
@@ -1519,6 +1722,7 @@ class App:
         Returns dict(name, folder, items=[(local, path in folder)], results, meta, out)."""
         meta = self.get_meta()
         name, folder = self._names(meta)
+        meta.setdefault("source", {}).update(self._entity_refs(meta))
         self.wait_inspected()
         with self.lock:
             fl = list(self.files.values())
@@ -1550,6 +1754,30 @@ class App:
         if report:
             self.w_push_status.value = _ok(f"✔ written into {out}")
         return ds
+
+    def _entity_refs(self, meta):
+        """Existing sample / instrument entries in NOMAD with the same ID (base-section ``lab_id``): the data set
+        refers to them instead of writing new ones (one entry per specimen and per microscope)."""
+        out = {}
+        if not self.client:
+            return out
+        sid = str((meta.get("sample") or {}).get("identifier_sample") or "").strip()
+        iid = elnm.instrument_lab_id(meta.get("instrument") or {})
+        try:
+            if sid:
+                r = self.client.find_entity(sid, ["TEMSample", "ELNSample", "CompositeSystem"])
+                if r:
+                    out["sample_ref"] = r
+            if iid:
+                r = self.client.find_entity(iid, ["TEMInstrument", "ELNInstrument", "Instrument"])
+                if r:
+                    out["instrument_ref"] = r
+        except Exception as e:  # noqa: BLE001
+            self.log(f"looking up existing sample / instrument entries: {e}")
+        for k, lbl in (("sample_ref", "sample"), ("instrument_ref", "microscope")):
+            if k in out:
+                self.log(f"the {lbl} is already in NOMAD: the data set refers to that entry")
+        return out
 
     def _results_html(self, rec):
         rows = "".join(f"<tr><td style='padding:0 8px'>{html.escape(os.path.basename(r['inputs'][0]))}</td>"
@@ -1887,6 +2115,61 @@ class App:
                 if self._stop_req.is_set():
                     break
                 time.sleep(0.1)
+
+
+class _AppContext(assistant.Context):
+    """What the chatbot may use and do in the dashboard."""
+
+    def __init__(self, app):
+        self.app = app
+
+    def get_meta(self):
+        return self.app.get_meta()
+
+    def set_meta(self, meta):
+        self.app.set_meta(meta)
+        self.app._refresh_check()
+
+    def files(self):
+        a = self.app
+        a.wait_inspected(timeout=60)
+        with a.lock:
+            return [dict(f, kind=a.kind(f)) for f in a.files.values() if f.get("ready")]
+
+    def projects(self):
+        from .nomad_project import NEW
+        return [(v, str(lbl)) for lbl, v in self.app.project.w_sel.options if v not in (NEW, None)]
+
+    def me(self):
+        m = self.app._me or {}
+        return {"name": m.get("name") or m.get("username") or "", "user_id": m.get("user_id")} if m else {}
+
+    def known_instruments(self):
+        return self.app._known_instruments()
+
+    def apply_file_hints(self):
+        self.app._apply_file_hints()
+
+    def select_project(self, upload_id, new_name=""):
+        from .nomad_project import NEW
+        p = self.app.project
+        if upload_id == NEW:
+            if NEW in [v for _l, v in p.w_sel.options]:
+                p.w_sel.value = NEW
+            if new_name:
+                p.w_name.value = new_name
+        elif upload_id in [v for _l, v in p.w_sel.options]:
+            p.w_sel.value = upload_id
+
+    def upload(self):
+        a = self.app
+        if a._busy:
+            return "An upload is already running (see below)."
+        if not a.client and not a.connect():
+            return "I am not connected to NOMAD: connect in tab 4 first (or open the dashboard from NOMAD)."
+        threading.Thread(target=a.push, daemon=True).start()
+        return ("The upload has started. Its steps are shown below (and in tab 4); this can take a while for large "
+                "files.")
 
 
 def ingest_stopped():

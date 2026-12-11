@@ -55,5 +55,8 @@ version = { attr = "emingest.__version__" }
 [tool.setuptools.packages.find]
 include = ["emingest", "emingest.*", "emingest_nomad", "emingest_nomad.*"]
 
+[tool.setuptools.package-data]
+emingest = ["assistant_kb/*.yaml", "assistant_kb/*.md"]
+
 [tool.ruff]
 line-length = 120

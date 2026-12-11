@@ -2,11 +2,22 @@
 # Copyright (c) 2026 Christoph T. Koch
 """NOMAD schema of the TEM data sets brought in with emingest (dashboard / action).
 
-* ``ELNTEMExperiment`` -- a ``Measurement`` (NOMAD base section; with the NOMADMeasurementsCategory of
-  nomad-measurements if installed) with the metadata of the NXem application definition (experiment, project,
-  sample with its history as rich text, instrument, users as ``Author`` with ORCID and NOMAD account), the data
-  files (format, kind, shape) and the NXem files made from them; the description is a rich-text field.  The users
-  become the authors of the entry.
+Built on NOMAD's base sections (https://docs.nomad-lab.eu/explanation/base_sections.html), so that the data sets
+are found and linked like those of other disciplines:
+
+* ``TEMSample``     -- a ``CompositeSystem`` entry (``lab_id`` = sample ID, ``description`` = history and
+  preparation, ``datetime`` = preparation date, ``elemental_composition``, ``components`` as
+  ``PureSubstanceComponent`` with formula and space group); only TEM specifics are added (physical form,
+  thickness, owner's / parent ID, simulation).
+* ``TEMInstrument`` -- an ``Instrument`` entry (``lab_id`` = instrument ID / serial number) with vendor, model,
+  electron source, nominal high tension, capabilities, detectors.  One entry per microscope can be shared by all
+  data sets (the dashboard reuses an existing entry with the same ``lab_id``).
+* ``ELNTEMExperiment`` -- a ``Measurement`` (with the NOMADMeasurementsCategory of nomad-measurements if installed):
+  ``samples`` / ``instruments`` reference the entries above (``CompositeSystemReference`` /
+  ``InstrumentReference``, resolved by ``lab_id``), ``results`` are ``MeasurementResult`` entries (one per NXem file),
+  ``datetime``, ``method``, ``location``, ``description`` (rich text); plus users as ``Author`` with ORCID and NOMAD
+  account (they become the authors of the entry), the data files and the link to eLabFTW.  ``sample_info`` and
+  ``instrument_info`` are only read from entries written before 0.6.
 * ``TEMConversion``    -- an ``Analysis``: which data file gave which NXem file (status, validation warnings), with
   a reference to the ELN entry.
 """
@@ -14,7 +25,14 @@ import re
 
 from nomad.datamodel.data import ArchiveSection, Author, AuthorReference, EntryData
 from nomad.datamodel.metainfo.annotations import ELNAnnotation, ELNComponentEnum
-from nomad.datamodel.metainfo.basesections import Analysis, Measurement
+from nomad.datamodel.metainfo.basesections import (
+    Analysis,
+    CompositeSystem,
+    Instrument,
+    Measurement,
+    MeasurementResult,
+    PureSubstanceComponent,
+)
 from nomad.metainfo import Quantity, SchemaPackage, Section, SubSection
 
 from ..authors import set_entry_authors, split_name
@@ -36,8 +54,58 @@ F = ELNComponentEnum.FileEditQuantity
 U = ELNComponentEnum.URLEditQuantity
 
 
+class TEMSampleComponent(PureSubstanceComponent):
+    """A component (phase, layer, substrate) of the specimen: name and formula (``pure_substance``) as in the base
+    section, with its space group."""
+    m_def = Section(label_quantity="name")
+    space_group = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+
+
+class TEMSample(CompositeSystem, EntryData):
+    """The specimen (NXem /ENTRY/sample) as NOMAD ``CompositeSystem``: name, ``lab_id`` (sample ID), description
+    (history and preparation), ``datetime`` (preparation date), elemental composition and components."""
+    m_def = Section(categories=_CATEGORIES, label="TEM specimen (emingest)")
+    chemical_formula = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    identifier_owner = Quantity(type=str, description="the ID given by the owner of the sample",
+                                a_eln=ELNAnnotation(component=S))
+    identifier_parent = Quantity(type=str, description="ID of the material / wafer the sample comes from",
+                                 a_eln=ELNAnnotation(component=S))
+    physical_form = Quantity(type=str, description="NXem: bulk, foil, thin_film, powder (others allowed)",
+                             a_eln=ELNAnnotation(component=S))
+    thickness = Quantity(type=float, unit="m", a_eln=ELNAnnotation(component=N, defaultDisplayUnit="nm"))
+    is_simulation = Quantity(type=bool, default=False, a_eln=ELNAnnotation(component=B))
+    # the components are written into the base section's ``components`` as TEMSampleComponent
+
+
+class TEMInstrument(Instrument, EntryData):
+    """The microscope as NOMAD ``Instrument``: name, ``lab_id`` (inventory ID or serial number), description."""
+    m_def = Section(categories=_CATEGORIES, label="Electron microscope (emingest)")
+    location = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    type = Quantity(type=str, description="tem | sem | fib", a_eln=ELNAnnotation(component=S))
+    vendor = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    model = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    serial_number = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    emitter_type = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+    acceleration_voltage = Quantity(type=float, unit="V", description="nominal high tension of the session (the "
+                                                                      "value of each acquisition is in its file)",
+                                    a_eln=ELNAnnotation(component=N, defaultDisplayUnit="kV"))
+    capabilities = Quantity(type=str, description="what the microscope can do (e.g. TEM, STEM, EELS) -- not the mode "
+                                                  "of an acquisition", a_eln=ELNAnnotation(component=S))
+    detectors = Quantity(type=str, a_eln=ELNAnnotation(component=S))
+
+
+class TEMResult(MeasurementResult):
+    """A result of the measurement: one NeXus NXem file and the data file it was made from."""
+    m_def = Section(label_quantity="name")
+    nxem_file = Quantity(type=str, a_browser=dict(adaptor="RawFileAdaptor"), a_eln=ELNAnnotation(component=F))
+    source_file = Quantity(type=str, a_browser=dict(adaptor="RawFileAdaptor"))
+    kind = Quantity(type=str)
+    reader = Quantity(type=str, description="pynxtools-em (vendor parser) or rosettasciio (generic: data, axes and "
+                                            "calibration only)")
+
+
 class TEMSampleInfo(ArchiveSection):
-    """The specimen (NXem /ENTRY/sample)."""
+    """The specimen (NXem /ENTRY/sample) -- entries written before 0.6 (now: ``samples`` -> ``TEMSample``)."""
     m_def = Section(label="Sample")
     name = Quantity(type=str, a_eln=ELNAnnotation(component=S))
     identifier_sample = Quantity(type=str, description="ID of the sample", a_eln=ELNAnnotation(component=S))
@@ -59,7 +127,7 @@ class TEMSampleInfo(ArchiveSection):
 
 
 class TEMInstrumentInfo(ArchiveSection):
-    """The microscope (NXem /ENTRY/measurement/instrument)."""
+    """The microscope -- entries written before 0.6 (now: ``instruments`` -> ``TEMInstrument``)."""
     m_def = Section(label="Instrument")
     name = Quantity(type=str, a_eln=ELNAnnotation(component=S))
     location = Quantity(type=str, a_eln=ELNAnnotation(component=S))
@@ -148,8 +216,9 @@ class ELNTEMExperiment(Measurement, EntryData):
     eln_data_file = Quantity(type=str, description="metadata for pynxtools (eln_data.yaml)",
                              a_browser=dict(adaptor="RawFileAdaptor"), a_eln=ELNAnnotation(component=F))
     nxem_files = Quantity(type=str, shape=["*"], a_browser=dict(adaptor="RawFileAdaptor"))
-    sample_info = SubSection(section_def=TEMSampleInfo)
-    instrument_info = SubSection(section_def=TEMInstrumentInfo)
+    results = SubSection(section_def=TEMResult, repeats=True)
+    sample_info = SubSection(section_def=TEMSampleInfo, description="entries written before 0.6")
+    instrument_info = SubSection(section_def=TEMInstrumentInfo, description="entries written before 0.6")
     users = SubSection(section_def=TEMAuthor, repeats=True)
     data_files = SubSection(section_def=TEMDataFile, repeats=True)
 
@@ -179,6 +248,8 @@ class TEMConversionRecord(ArchiveSection):
     message = Quantity(type=str)
     validation_warnings = Quantity(type=int)
     runtime = Quantity(type=float, unit="s")
+    reader = Quantity(type=str, description="pynxtools-em (vendor parser) or rosettasciio (generic fallback)")
+    fallback_reason = Quantity(type=str, description="why the vendor parser was not used")
 
 
 class TEMConversion(Analysis, EntryData):

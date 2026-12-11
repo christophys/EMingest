@@ -77,6 +77,8 @@ FIELDS = [
     ("instrument", "operation_mode", "Mode", OPTIONAL,
      "choice:|TEM|STEM|HRTEM|diffraction|4D-STEM|EELS|EDS|holography|tomography|in situ|other", ""),
     ("instrument", "detectors", "Detectors", OPTIONAL, "str", "comma-separated, e.g. HAADF, K3, Merlin"),
+    ("instrument", "capabilities", "Capabilities", OPTIONAL, "str",
+     "what the microscope can do (e.g. TEM, STEM, EELS); not the mode of an acquisition, which comes from the files"),
 ]
 USER_FIELDS = [("name", "Name", RECOMMENDED), ("affiliation", "Affiliation", OPTIONAL),
                ("email", "E-mail", OPTIONAL), ("orcid", "ORCID", RECOMMENDED), ("role", "Role", OPTIONAL),
@@ -269,7 +271,7 @@ def eln_data(meta):
         out["user"] = users
     insd = {}
     for k in ("name", "location", "type", "vendor", "model", "serial_number", "identifier", "operation_mode",
-              "emitter_type"):
+              "emitter_type", "capabilities"):
         if _filled(ins.get(k)):
             insd[k] = str(ins[k])
     if _filled(ins.get("voltage_kV")):
@@ -419,7 +421,7 @@ def from_eln_data(d):
     m["users"] = users or [{}]
     ins = d.get("instrument") or {}
     for k in ("name", "location", "type", "vendor", "model", "serial_number", "identifier", "operation_mode",
-              "emitter_type"):
+              "emitter_type", "capabilities"):
         if ins.get(k):
             m["instrument"][k] = str(ins[k])
     v = ins.get("voltage")

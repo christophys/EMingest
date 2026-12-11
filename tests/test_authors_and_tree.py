@@ -66,7 +66,12 @@ def test_eln_users_are_entry_authors(tem_files, tmp_path):
     arch = yaml.safe_load(open(p["eln"]))["data"]
     assert arch["users"][0] == {"first_name": "Ada", "last_name": "Lovelace", "affiliation": "Lab",
                                 "orcid": "https://orcid.org/0000-0002-1825-0097", "user": "uid-ada"}
-    a = parse(p["eln"])[0]
+    full = yaml.safe_load(open(p["eln"]))
+    for x in full["data"]["samples"] + full["data"]["instruments"]:
+        x.pop("reference")                       # references to the sample / instrument entries need an upload
+    with open(tmp_path / "e.archive.yaml", "w") as f:
+        yaml.safe_dump(full, f)
+    a = parse(str(tmp_path / "e.archive.yaml"))[0]
     normalize_all(a)
     u = a.data.users
     assert (u[0].name, u[0].orcid, u[0].user_id()) == ("Ada Lovelace", "https://orcid.org/0000-0002-1825-0097",
@@ -227,7 +232,8 @@ def test_process_files_already_in_nomad(mock, tem_files, tmp_path):
     up = mock.uploads["U1"]
     new = sorted(set(up) - set(before))
     assert new == ["tem/s1/STO_session.archive.yaml", "tem/s1/STO_session.eln_data.yaml",
-                   "tem/s1/STO_session.nxem.archive.yaml", "tem/s1/STO_session.workflow.archive.yaml",
+                   "tem/s1/STO_session.instrument.archive.yaml", "tem/s1/STO_session.nxem.archive.yaml",
+                   "tem/s1/STO_session.sample.archive.yaml", "tem/s1/STO_session.workflow.archive.yaml",
                    "tem/s1/eels.nxs", "tem/s1/si.nxs"], new
     assert len(mock.bodies) == n_bodies + 1                    # one zip: ELN files + NXem files, no originals
     eln = yaml.safe_load(up["tem/s1/STO_session.archive.yaml"])["data"]

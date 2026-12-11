@@ -335,6 +335,26 @@ class NomadClient:
             time.sleep(POLL if poll is None else poll)
         return s
 
+    # ------------------------------------------------------------------ entities (base sections)
+    def find_entity(self, lab_id, sections):
+        """An entry with this ``lab_id`` (results.eln.lab_ids) whose section is one of ``sections`` (e.g.
+        ["TEMSample", "ELNSample", "CompositeSystem"]), visible to the user.  Returns its reference for an ELN
+        (``../uploads/<upload_id>/archive/<entry_id>#/data``) or ''."""
+        if not lab_id:
+            return ""
+        body = {"owner": "visible", "query": {"results.eln.lab_ids": str(lab_id),
+                                              "results.eln.sections:any": list(sections)},
+                "pagination": {"page_size": 1, "order_by": "upload_create_time", "order": "asc"},
+                "required": {"include": ["entry_id", "upload_id", "mainfile"]}}
+        try:
+            r = self._req("POST", "/entries/query", data=json.dumps(body).encode(), ctype="application/json")
+        except NomadError:
+            return ""
+        d = (r.get("data") or [None])[0]
+        if not d or not d.get("entry_id") or not d.get("upload_id"):
+            return ""
+        return f"../uploads/{d['upload_id']}/archive/{d['entry_id']}#/data"
+
     # ------------------------------------------------------------------ actions
     def start_action(self, action_id, data):
         r = self._req("POST", f"/actions/{action_id}/start", data=json.dumps({"data": data}).encode(),

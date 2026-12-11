@@ -1,0 +1,175 @@
+"""The chatbot (tab 5): dialog with and without the language model, knowledge base from a NOMAD project."""
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+import yaml
+from mocks import TOKEN
+
+from emingest import assistant
+from emingest.app import App
+
+
+class MockLLM:
+    """OpenAI-compatible endpoint; ``answers``: list of functions(system, user) -> reply text."""
+
+    def __init__(self):
+        self.requests = []
+        mock = self
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                n = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(n))
+                mock.requests.append((self.headers.get("Authorization"), body))
+                system, user = body["messages"][0]["content"], body["messages"][-1]["content"]
+                reply = mock.reply(system, user)
+                out = json.dumps({"choices": [{"message": {"role": "assistant", "content": reply}}]}).encode()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}/v1/chat/completions"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def reply(self, system, user):
+        if "chemical_formula" in system:
+            return ('Sure: {"chemical_formula": null, "atom_types": "Ba, Ti, O, Sr", "components": '
+                    '[{"name": "film", "chemical_formula": "BaTiO3"}, {"name": "substrate", '
+                    '"chemical_formula": "SrTiO3"}], "physical_form": "lamella"}')
+        if "preparation_date" in system:
+            return '{"preparation_date": "2026-11-18", "history": "FIB lift-out, 2 kV cleaning.", "thickness_nm": 40}'
+        if "emitter_type is one of" in system:
+            return '{"vendor": "Thermo Fisher Scientific", "model": "Spectra 300", "type": "tem", "location": "1.07"}'
+        if "Answer the user's question" in system:
+            return "The physical form says how the specimen is shaped, e.g. a lamella."
+        return "{}"
+
+
+@pytest.fixture
+def llm():
+    return MockLLM()
+
+
+def _drive(app, steps):
+    """Run the dialog synchronously: steps = list of ('say', text) / ('choose', value)."""
+    ch = app.chat
+    for kind, v in steps:
+        (ch.say if kind == "say" else ch.choose)(v)
+    return ch
+
+
+def test_dialog_fills_metadata_and_uploads(mock, llm, tem_files, tmp_path, monkeypatch):
+    import os
+    monkeypatch.setattr(App, "push", lambda self: setattr(self, "_pushed", True))
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.w_llm_url.value, app.w_llm_key.value = llm.url, "secret"
+    app.chat.llm = app._llm()
+    ch = app.chat
+    out = ch.start()
+    assert out[-1]["choices"][0][1] == "__new__" and any(v == "U1" for _l, v in out[-1]["choices"])
+    ch.choose("__new__")
+    ch.say("BTO on STO interface")                                   # name of the new project
+    assert app.project.w_name.value == "BTO on STO interface"
+    app.add_local(os.path.join(tem_files, "eels.msa"))
+    app.wait_inspected()
+    ch.choose(assistant.YES)                                         # files are there
+    assert ch.step == "experiment"
+    ch.say("BTO/STO interface, EELS")
+    assert app.get_meta()["entry"]["experiment_alias"] == "BTO/STO interface, EELS"
+    ch.say("2026-11-20 10:00 to 16:30") if ch.step == "times" and "When" in ch.history[-1]["html"] else \
+        ch.choose(assistant.YES)
+    assert ch.step == "instrument"
+    ch.say("Thermo Fisher Spectra 300 in room 1.07")
+    assert app.get_meta()["instrument"].get("name") or app.get_meta()["instrument"].get("vendor")
+    assert ch.step == "sample_name"
+    ch.say("STO lamella 12")
+    ch.say("S-12")                                                   # sample ID
+    assert ch.step == "composition"
+    ch.say("a BaTiO3 film on SrTiO3, FIB lamella")
+    m = app.get_meta()
+    assert m["sample"]["components"] == [{"name": "film", "chemical_formula": "BaTiO3"},
+                                         {"name": "substrate", "chemical_formula": "SrTiO3"}]
+    assert ch.step == "physical_form" and ch.history[-1]["choices"][0] == ("✔ lamella", assistant.YES)
+    ch.choose(assistant.YES)
+    q = ch.say("what is the physical form?")                          # a question in between: answered
+    assert "lamella" in q[1]["html"] and ch.step == "preparation"
+    ch.say("FIB lift-out on 18 Nov 2026, 2 kV cleaning, about 40 nm")
+    m = app.get_meta()
+    assert m["sample"]["preparation_date"].startswith("2026-11-18") and m["sample"]["thickness"] == "40.0"
+    ch.say("Atomic structure of the interface")
+    assert ch.step == "users"
+    ch.choose(assistant.YES)                                         # people complete
+    while ch.step == "fill":                                         # the required fields still missing
+        f = ch.pending["fields"][0]
+        ch.say({"preparation_date": "2026-11-18"}.get(f[1], "x"))
+    assert ch.step == "summary" and "Upload to NOMAD" in str(ch.history[-1]["choices"]), ch.history[-3:]
+    m = app.get_meta()
+    assert m["sample"]["name"] == "STO lamella 12" and m["sample"]["identifier_sample"] == "S-12"
+    assert m["sample"]["physical_form"] == "lamella" and "Atomic structure" in m["entry"]["experiment_description"]
+    ch.choose("__upload__")
+    import time
+    for _ in range(50):
+        if getattr(app, "_pushed", False):
+            break
+        time.sleep(0.05)
+    assert app._pushed
+    auth = {a for a, _b in llm.requests}
+    assert auth == {"Bearer secret"} and all(b["model"] == "llm3" and b["temperature"] == 0.1
+                                              for _a, b in llm.requests)
+
+
+def test_dialog_without_language_model(mock, tmp_path):
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.chat.llm = assistant.LLM(url="http://127.0.0.1:9/none", timeout=2)      # not reachable
+    ch = app.chat
+    ch.start()
+    ch.choose("U1")
+    assert app.project.w_sel.value == "U1" and ch.step == "files"
+    ch.step = "composition"
+    ch.say("SrTiO3")                                                 # a formula is recognised without the model
+    assert app.get_meta()["sample"]["chemical_formula"] == "SrTiO3" and ch.llm_ok is False
+    ch.step = "composition"
+    ch.say("resin-embedded lung tissue")                             # knowledge base: biological tissue
+    m = app.get_meta()
+    assert m["sample"]["physical_form"] == "other"
+    ch.step = "users"
+    ch.say("Sara Timm 0000-0002-1825-0097")
+    assert any(u.get("name") == "Sara Timm" and u.get("orcid", "").endswith("0000-0002-1825-0097")
+               for u in app.get_meta()["users"])
+
+
+def test_knowledge_base_from_a_nomad_project(mock, tmp_path):
+    kb_yaml = yaml.safe_dump({"instruments": [{"name": "Talos (HU)", "vendor": "Thermo Fisher", "model": "Talos F200X",
+                                               "voltage_kV": 200, "keywords": ["talos"]}],
+                              "questions": {"sample_name": "Wie heißt die Probe?"}})
+    mock.uploads["KB"] = {"emingest_assistant/microscopes.yaml": kb_yaml.encode(),
+                          "emingest_assistant/notes.md": b"# Staining\nUranyl acetate and lead citrate.\n"}
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.w_kb_upload.value = "KB"
+    app._kb_reload()
+    kb = app.chat.kb
+    assert [i["name"] for i in kb.data["instruments"]] == ["Talos (HU)"] and "2 file" not in app.w_kb_status.value
+    assert "Uranyl" in kb.search("how was it stained, uranyl?")
+    assert kb.question("sample_name", "x") == "Wie heißt die Probe?"
+    ch = app.chat
+    ch.step = "instrument"
+    out = ch._ask("instrument")
+    assert out[0]["choices"][0] == ("🔬 Talos (HU)", "0")
+    ch.choose("0")
+    assert app.get_meta()["instrument"]["model"] == "Talos F200X" and ch.step == "sample_name"
+    assert "Wie heißt die Probe?" in ch.history[-1]["html"]
+
+
+def test_parse_json_is_forgiving():
+    assert assistant.parse_json('Here: {"a": 1, "b": null,}', ["a", "b"]) == {"a": 1}
+    assert assistant.parse_json("no json", ["a"]) == {}

@@ -28,7 +28,9 @@ server in a child process of the NOMAD app behind a small proxy.
 Environment variables of the NOMAD app (all optional): `EMINGEST_ELABFTW_URL` (elabFTW server preselected in
 tab 3), `EMINGEST_NOMAD_API` (API address the dashboard uses, default: this NOMAD), `EMINGEST_DASHBOARD_URL`
 (serve the app elsewhere and only link it from NOMAD), `EMINGEST_TIMEZONE` (time zone of dates without one, e.g. in
-OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_ACTION_LIMIT_MIN` (default time limit in minutes for the conversion action, after which the dashboard
+OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_LLM_URL`, `EMINGEST_LLM_KEY`, `EMINGEST_LLM_MODEL`, `EMINGEST_LLM` (`off`: chatbot without language
+model), `EMINGEST_ASSISTANT_KB_DIR` and `EMINGEST_ASSISTANT_KB_UPLOAD` (knowledge base of the chatbot, see the
+README). `EMINGEST_ACTION_LIMIT_MIN` (default time limit in minutes for the conversion action, after which the dashboard
 stops it and converts here; 0: no limit). `EMINGEST_WAIT_PROCESSING_S` (how long an upload waits while NOMAD still processes the
 project and refuses new files with "blocked by another process"; default 1800 s). `EMINGEST_LOCAL_ROOTS` (folders of the NOMAD
 server, separated by `:`, from which the dashboard may read `.eln` exports and acquisition folders — none by default;
@@ -129,10 +131,20 @@ workflow added to the upload). The result lists converted, failed and skipped fi
    (`.npy` + `.json`, or a `.zip` with both; `emingest/nion.py`) take this path too: high tension, acquisition
    time, semi-convergence angle, field of view and scan rotation from the JSON, lossless uint16 / uint32 for
    counts, and data above 256 MB streamed into the file row by row;
-3. instrument (`/ENTRY/measurement/instrument`: name, location, type, fabrication, high tension, electron source,
-   operation mode), sample identifiers, physical form and description; users with `ORCID` and
-   `facility_user_id` (NOMAD account);
-4. `@default` from the root down to the NXdata of the first data set (first event; images before spectra), so
+   TIFFs whose calibration EMingest works out itself (OME-TIFF, colour, re-saved by an image editor, ImageJ) take
+   this path even though pynxtools-em accepts the suffix. The route and its reason are printed
+   (`tem reader: route=native|fallback ... reason=...`), recorded in `process/input/context`, the conversion
+   record (`reader`, `fallback_reason`) and the result table. NB: pynxtools' `Template` has `len() == 0` even when
+   filled -- never test it with `not template` (that dropped every native read up to 0.5.11);
+3. Velox EMD: event metadata in SI, operating mode in words, active detector (`detectorID[detector1]`:
+   `local_name`, `type`, `count_time`, `operation_mode`), binning / illumination / spot size
+   (`COLLECTION[acquisition_settings]`), data type of the file, NXdata axis indices (`emingest/provenance.py`);
+   the vendor metadata of every file as JSON in `/ENTRY/noteID[noteN]` with the source checksum;
+4. static instrument fields (`/ENTRY/measurement/instrument`: name, location, type, fabrication, electron source,
+   nominal high tension, operation mode) from the form only where the file gives none -- differences go into a
+   note; sample identifiers, physical form and description; users with `ORCID` and `facility_user_id` (NOMAD
+   account); `eventID/identifier_sample` for the events acquired within the session;
+5. `@default` from the root down to the NXdata of the first data set (first event; images before spectra), so
    NOMAD and H5Web open the image, diffraction pattern, spectrum, spectrum image or 4D-STEM data first.
 
 With complete metadata in tab 2 the files validate against NXem without warnings.

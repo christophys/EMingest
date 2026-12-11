@@ -18,6 +18,7 @@ from elab_fixtures import records, write_eln
 from mocks import ELAB_KEY, TOKEN
 
 from emingest import elabftw, ingest
+from emingest import eln as elnm
 from emingest import metadata as md
 from emingest import tem_session as ts
 from emingest.eln_archive import ElnArchive, ElnArchiveClient
@@ -115,7 +116,7 @@ def test_session_mapping_server_and_archive(elab_server, eln):
         assert smp["preparation_date"] == "2026-11-18T11:00:00Z" and "FIB Lamella" in smp["history"]
         assert m["instrument"] == {"name": "Spectra 300 (TEM 2)", "type": "tem", "vendor": "Thermo Fisher Scientific",
                                    "model": "Spectra 300", "emitter_type": "cold field emitter",
-                                   "identifier": "INV-TEM-0007", "operation_mode": "STEM", "voltage_kV": 300.0}
+                                   "identifier": "INV-TEM-0007", "capabilities": "STEM", "voltage_kV": 300.0}
         assert m["users"] == [{"name": "Ada Lovelace", "orcid": "https://orcid.org/0000-0002-1825-0097"}]
         assert s["path"] == STORAGE and "noon local time" in " ".join(s["notes"])
         assert md.check(md.merge(md.empty(), m, overwrite=True))[0] == []
@@ -161,10 +162,15 @@ def test_ingest_session_local(eln, acq, mock, tmp_path):
               "BTO_STO_interface_session_1.archive.yaml", "BTO_STO_interface_session_1.workflow.archive.yaml"):
         assert f"{f}/{n}" in up, n
     eln_arch = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.archive.yaml"])["data"]
-    assert eln_arch["sample_info"]["identifier_owner"] == "OWNER-STO-12"
-    assert eln_arch["sample_info"]["components"] == "substrate: SrTiO3 (Pm-3m); film: BaTiO3"
+    smp = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.sample.archive.yaml"])["data"]
+    assert smp["identifier_owner"] == "OWNER-STO-12" and smp["lab_id"] == eln_arch["samples"][0]["lab_id"]
+    assert [(c["name"], c["pure_substance"]["molecular_formula"], c.get("space_group")) for c in smp["components"]] \
+        == [("substrate", "SrTiO3", "Pm-3m"), ("film", "BaTiO3", None)]
     assert eln_arch["acquisition_folder"] == STORAGE and eln_arch["eln_file"] == "team.eln"
-    assert eln_arch["instrument_info"]["identifier"] == "INV-TEM-0007"
+    ins = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.instrument.archive.yaml"])["data"]
+    assert ins["lab_id"] == "INV-TEM-0007" == eln_arch["instruments"][0]["lab_id"] and ins["capabilities"] == "STEM"
+    assert elnm.meta_from_archive({"data": eln_arch}, resolve=lambda ref: yaml.safe_load(
+        up[elnm._ref_path(ref)]))["sample"]["identifier_owner"] == "OWNER-STO-12"      # reuse: references resolved
     late = [d for d in eln_arch["data_files"] if d["name"] == "late.msa"][0]
     assert "unverified" in late["note"]
     conv = yaml.safe_load(up[f"{f}/BTO_STO_interface_session_1.nxem.archive.yaml"])["data"]["conversions"]
@@ -276,8 +282,8 @@ def test_cli(eln, acq, mock, tmp_path, monkeypatch, capsys):
     assert rc == 0, out
     arch = [k for k in mock.uploads["U1"] if k.endswith(".archive.yaml") and "BTO_STO" in k and k.startswith("tem/")]
     assert any(k.endswith("session-42.nxs") for k in mock.uploads["U1"]) and arch
-    d = yaml.safe_load(mock.uploads["U1"][arch[0]])["data"]
-    assert d["sample_info"]["identifier_owner"] == "OWNER-STO-12"
+    smp = [k for k in arch if k.endswith(".sample.archive.yaml")]
+    assert smp and yaml.safe_load(mock.uploads["U1"][smp[0]])["data"]["identifier_owner"] == "OWNER-STO-12"
 
 
 def _nxem(acq, eln, tmp_path):

@@ -113,6 +113,7 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
                     output=_join(folder, os.path.basename(r["output"]))) for r in results]
         for r in rec:
             r.pop("log", None)
+        elnm.write_eln(out, name, meta, flist, prefix=folder, schema=schema, results=rec)   # + results
         arch = elnm.write_conversion(out, name, rec, [x["path"] for x in flist if x["uploaded"]], prefix=folder,
                                      eln_entry=f"{folder}/{name}.archive.yaml", schema=schema)
         items += [(p, os.path.basename(p)) for p in arch.values()]

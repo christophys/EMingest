@@ -1,0 +1,59 @@
+# Knowledge base of the EMingest assistant (tab "Chatbot") -- built-in defaults.
+#
+# Extend it without reinstalling the dashboard: put files like this one (*.yaml) and notes (*.md) into
+#   * a NOMAD project (upload) -- its ID in EMINGEST_ASSISTANT_KB_UPLOAD or in the chatbot's settings; give the
+#     group access (co-authors / reviewers) or publish it;
+#   * or the folder EMINGEST_ASSISTANT_KB_DIR (default: .volumes/fs/emingest/assistant next to the NOMAD files).
+# Lists are merged with these defaults (entries with the same name replace them), texts are added.
+
+version: 1
+
+# Microscopes offered as choices ("which microscope did you use?").  keywords: words in file names / metadata
+# that point to this microscope.
+instruments: []
+#  - name: Talos F200X (HU Berlin)
+#    vendor: Thermo Fisher Scientific
+#    model: Talos F200X
+#    type: tem
+#    emitter_type: Schottky field emitter
+#    voltage_kV: 200
+#    capabilities: TEM, STEM, EDS
+#    detectors: Ceta, HAADF, Super-X
+#    identifier: INV-TEM-0001
+#    location: Newtonstr. 15, Berlin
+#    keywords: [talos, ceta, velox]
+
+# Typical specimens: suggestions when the user describes the sample, e.g. "lung tissue".
+sample_types:
+  - name: biological tissue (resin-embedded, stained)
+    keywords: [tissue, lung, kidney, liver, cell, cells, biological, resin, epon, osmium, uranyl]
+    atom_types: C, H, O, N, P, S
+    physical_form: other
+    note: resin-embedded, heavy-metal stained sections contain mainly C, H, O, N, P, S (plus Os, U, Pb from staining)
+  - name: FIB lamella
+    keywords: [fib, lamella, lift-out, cross-section]
+    physical_form: lamella
+  - name: thin film on a substrate
+    keywords: [film, layer, substrate, heterostructure, epitaxial]
+    physical_form: thin_film
+  - name: nanoparticles on a support grid
+    keywords: [nanoparticle, particles, nanoparticles, grid, carbon film, holey]
+    physical_form: nanoparticles
+  - name: powder
+    keywords: [powder, crushed]
+    physical_form: powder
+
+# Better wording of questions (key: step of the dialog).
+questions: {}
+#  sample_name: "How do you call the specimen (as in your lab book)?"
+
+# Short explanations the assistant may use (term -> explanation).
+glossary:
+  NOMAD project: an upload in NOMAD -- a folder of files and entries that you can share and publish together.
+  NeXus / NXem: the standard file format for electron-microscopy data; EMingest converts your files to it.
+  sample ID: a unique, readable identifier of the specimen (e.g. from eLabFTW or your lab book); the same ID links
+    all data sets of a specimen in NOMAD.
+  instrument ID: inventory number or serial number of the microscope; it links all data sets taken with it.
+  physical form: how the specimen is shaped (bulk, foil, thin film, powder, lamella, nanoparticles, other).
+  ORCID: a persistent identifier of a researcher (https://orcid.org).
+  co-author: a NOMAD user who may add and edit metadata of the project.

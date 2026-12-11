@@ -25,7 +25,7 @@ import numpy as np
 import yaml
 from pynxtools.dataconverter.readers.base.reader import BaseReader
 
-from . import formats, nion
+from . import formats, nion, provenance
 
 ENTRY = 1
 NOMAD_USER_PREFIX = "nomad:"          # NXuser/facility_user_id of a user registered in the NOMAD (Oasis)
@@ -104,10 +104,13 @@ def _layout(nav, sig, energy):
     return None
 
 
-def write_signal(template, signal, event, source, checksum, kind="", plugin="", detector=""):
+def write_signal(template, signal, event, source, checksum, kind="", plugin="", detector="", fallback=""):
     """One rosettasciio signal -> NXem event (see module docstring).  Returns the target group."""
     data = signal["data"]
     stream = data is None and signal.get("source") and signal.get("shape")    # large Nion export: written later
+    ev_time = provenance.unix_or_iso(signal.get("metadata"))   # acquisition time of the file (E4)
+    if ev_time and not template.get(f"/ENTRY[entry{ENTRY}]/measurement/eventID[event{event}]/start_time"):
+        template[f"/ENTRY[entry{ENTRY}]/measurement/eventID[event{event}]/start_time"] = ev_time
     if stream:       # full shape for the validation, no memory (convert_in_process writes a tiny dataset)
         data = shared(np.broadcast_to(np.zeros((), dtype=np.dtype(signal["dtype"])), tuple(signal["shape"])))
     else:
@@ -155,6 +158,9 @@ def write_signal(template, signal, event, source, checksum, kind="", plugin="", 
     template[f"{src_grp}/PROCESS[process]/input/algorithm"] = "sha256"
     template[f"{src_grp}/PROCESS[process]/input/type"] = "file"
     ctx = f"read with rosettasciio ({plugin})" if plugin else "read with rosettasciio"
+    if fallback:                                       # make the reduced metadata explicit (validation report E1)
+        ctx += (f"; generic reader instead of a vendor parser ({fallback}): only data, axes and calibration are "
+                f"mapped, acquisition settings stay in the original file")
     if signal.get("ome"):
         ctx += ", calibrated from the OME header"
     if signal.get("colour"):
@@ -238,29 +244,33 @@ def _id_type(v):
 
 
 def add_extra_metadata(template, eln):
-    """Instrument and sample keys of eln_data.yaml that pynxtools-em does not read."""
+    """Instrument and sample keys of eln_data.yaml that pynxtools-em does not read.  Values of the file win over
+    those of the data set; returns the differences [(field, data set, file)] (also written as a note)."""
     ins = eln.get("instrument") or {}
     base = f"/ENTRY[entry{ENTRY}]/measurement/instrument"
-    if ins.get("name"):
-        template[f"{base}/name"] = str(ins["name"])
+    conflicts = []
+    put = lambda k, v, lbl=None: provenance.set_static(template, k, v, conflicts, lbl)  # noqa: E731
+    # identity of the instrument from the data set; a value the file reports itself is kept (conflicts noted)
+    put(f"{base}/name", str(ins.get("name") or "") or None, "instrument name")
     for k in ("location", "type"):
-        if ins.get(k):
-            template[f"{base}/{k}"] = str(ins[k])
+        put(f"{base}/{k}", str(ins.get(k) or "") or None, f"instrument {k}")
     if ins.get("emitter_type"):
-        template[f"{base}/ebeam_column/electron_source/emitter_type"] = str(ins["emitter_type"])
-        template[f"{base}/ebeam_column/electron_source/probe"] = "electron"
+        put(f"{base}/ebeam_column/electron_source/emitter_type", str(ins["emitter_type"]), "emitter type")
+        put(f"{base}/ebeam_column/electron_source/probe", "electron")
     for k in ("vendor", "model", "serial_number"):
-        if ins.get(k):
-            template[f"{base}/fabrication/{k}"] = str(ins[k])
+        put(f"{base}/fabrication/{k}", str(ins.get(k) or "") or None, f"instrument {k}")
     if ins.get("identifier"):
         template[f"{base}/identifierNAME[identifier_instrument]"] = str(ins["identifier"])
         template[f"{base}/identifierNAME[identifier_instrument]/@type"] = _id_type(str(ins["identifier"]))
+    # nominal settings of the session: static level only, never into the events (those come from the file)
     v = ins.get("voltage")
     if isinstance(v, dict) and v.get("value") is not None:
-        template[f"{base}/ebeam_column/electron_source/voltage"] = float(v["value"])
-        template[f"{base}/ebeam_column/electron_source/voltage/@units"] = str(v.get("unit") or "kV")
+        k = f"{base}/ebeam_column/electron_source/voltage"
+        if template.get(k) is None:
+            template[k] = float(v["value"])
+            template[k + "/@units"] = str(v.get("unit") or "kV")
     if ins.get("operation_mode"):
-        template[f"{base}/ebeam_column/operation_mode"] = str(ins["operation_mode"])
+        put(f"{base}/ebeam_column/operation_mode", str(ins["operation_mode"]), "operation mode")
     e = eln.get("entry") or {}
     if e.get("identifier_experiment") and not template.get(f"/ENTRY[entry{ENTRY}]/identifier_experiment"):
         template[f"/ENTRY[entry{ENTRY}]/identifier_experiment"] = str(e["identifier_experiment"])
@@ -306,6 +316,8 @@ def add_extra_metadata(template, eln):
             template[f"{ug}/name"] = str(u["name"])
     if ins and not template.get(f"{base}/name"):
         template[f"{base}/name"] = str(ins.get("model") or ins.get("vendor") or "electron microscope")
+    provenance.record_conflicts(template, conflicts)
+    return conflicts
 
 
 def file_eln(eln_path, data):
@@ -357,23 +369,46 @@ class TEMReader(BaseReader):
         from pynxtools_em.reader import EMReader
 
         out = None
-        if em_data and len(em_data) == len(data) and not any(nion.is_nion(f) for f in data):
+        why = ""
+        if not em_data:
+            why = "no pynxtools-em parser for this file type"
+        elif len(em_data) != len(data):
+            why = "data files of different types in one group"
+        elif any(nion.is_nion(f) for f in data):
+            why = "Nion Swift data (read by EMingest)"
+        elif any(formats.prefer_generic(f) for f in data):
+            why = next(formats.prefer_generic(f) for f in data if formats.prefer_generic(f))
+        else:
             try:
                 out = EMReader().read(template=template, file_paths=tuple(em_data + elns[:1]))
             except Exception as e:  # noqa: BLE001  -- vendor parser failed: generic path below
-                print(f"tem reader: pynxtools-em failed on {em_data}: {e}")
+                why = f"pynxtools-em failed: {type(e).__name__}: {e}"[:300]
                 out = None
-        if not out or not has_data(out):
+            # NB: pynxtools' Template keeps its entries in sub-dicts: len(template) == 0 even when it is filled,
+            # so it must never be tested with "not out" (that silently dropped every native read before 0.6.0)
+            if out is not None and not has_data(out):
+                why = "pynxtools-em found no data in the file"
+                out = None
+        if out is not None:
+            print("tem reader: route=native reader=pynxtools-em")
+            for f in em_data:
+                chk = _sha256(f)
+                for n in provenance.velox_event_metadata(out, f, chk):
+                    print(f"tem reader: {n}")
+                provenance.original_metadata_notes(out, f, chk)
+        else:
+            print(f"tem reader: route=fallback reader=rosettasciio reason={why}")
             template.clear()
             out = EMReader().read(template=template, file_paths=tuple(elns[:1])) if elns else template
-            if out is None or out == {}:
+            if out is None:
                 out = template
             event = 1
             detector = ""
             if elns:
                 with open(elns[0], encoding="utf-8") as fh:
                     dets = ((yaml.safe_load(fh) or {}).get("instrument") or {}).get("detectors") or []
-                detector = str(dets[0]) if dets else ""
+                # the instrument's detector only if it has just one (several: which one was used is unknown)
+                detector = str(dets[0]) if len(dets) == 1 else ""
             for f in data:
                 if formats.is_sidecar(f):
                     continue
@@ -383,19 +418,26 @@ class TEMReader(BaseReader):
                     print(f"tem reader: rosettasciio cannot read {f}: {e}")
                     continue
                 chk = _sha256(f)
+                if _fmt != nion.FORMAT:
+                    provenance.original_metadata_notes(out, f, chk, sigs=sigs)
                 if _fmt == nion.FORMAT:
                     nion.nx_metadata(out, sigs[0]["summary"], ENTRY, event)
                     detector = detector or str(sigs[0]["summary"].get("detector") or "")
                 for s in sigs:
                     write_signal(out, s, event, f, chk, kind=formats.classify(s, os.path.splitext(f)[1].lower(),
                                                                               os.path.basename(f)),
-                                 plugin=_fmt, detector=detector)
+                                 plugin=_fmt, detector=detector,
+                                 fallback=why if formats.pynxtools_em_accepts(f) and not
+                                 formats.prefer_generic(f) else "")
                     event += 1
             if data and event == 1:
                 raise ValueError("no data could be read from " + ", ".join(os.path.basename(f) for f in data))
         if elns:
             with open(elns[0], encoding="utf-8") as f:
-                add_extra_metadata(out, yaml.safe_load(f) or {})
+                eln = yaml.safe_load(f) or {}
+            for c in add_extra_metadata(out, eln):
+                print(f"tem reader: conflict {c[0]}: data set {c[1]!r}, file {c[2]!r} (file kept)")
+            print(f"tem reader: {provenance.attribute_sample(out, eln)}")
         if not set_default_plot(out):
             print("tem reader: no default plot")
         return out

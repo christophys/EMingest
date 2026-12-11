@@ -26,7 +26,8 @@ Materials ``<name>_formula`` /                 with formula and space group
 Sample ``thickness`` ("40 nm"),                thickness, physical form, preparation date (date-only records:
 ``physical_form``, ``preparation_date``        noon local time, noted), sample history (rich text: body + method,
 ``Method``, ``Sample_provider``, reception     provider, reception, storage)
-Microscope: title, ``vendor``, ``model``,      instrument name, fabrication, identifier, electron source, mode
+Microscope: title, ``vendor``, ``model``,      instrument name, fabrication, identifier, electron source,
+                                               capabilities (not the acquisition mode)
 ``identifier``, ``emitter_type``, ``voltage``,
 ``capability``
 session ``Path``                               the acquisition folder: all its files are the data of the session
@@ -298,9 +299,9 @@ def session_metadata(client, session_id, zone=DEFAULT_TZ, strict_times=True):
             ins[k] = str(mic[k])
     if _filled(mic.get("identifier")):
         ins["identifier"] = str(mic["identifier"])
-    if _filled(mic.get("capability")):
-        cap = mic["capability"]
-        ins["operation_mode"] = ", ".join(cap) if isinstance(cap, list) else str(cap)
+    if _filled(mic.get("capability")):         # what the microscope can do -- NOT the mode of an acquisition
+        cap = mic["capability"]                 # (that comes from the files, event by event)
+        ins["capabilities"] = ", ".join(cap) if isinstance(cap, list) else str(cap)
     kv = _voltage_kV(f.get("voltage")) if _filled(f.get("voltage")) else _voltage_kV(mic.get("voltage"))
     if kv:
         ins["voltage_kV"] = kv
