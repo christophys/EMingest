@@ -314,3 +314,22 @@ def test_session_folders_on_data_disk_and_stale_removed(tmp_path, monkeypatch):
     d = page.session_dir("emingest_")
     assert os.path.dirname(d) == str(tmp_path / "work")
     assert not old.exists() and fresh.exists() and other.exists()      # only stale folders of this dashboard
+
+
+def test_connect_accepts_the_nomad_address(mock, tmp_path):
+    """The address of the NOMAD (as in the browser) is enough: its API path is found; text that is no address
+    gets a clear message instead of an urllib error."""
+    from emingest.app import api_url_candidates
+    assert api_url_candidates("https://nomad.physik.hu-berlin.de/")[0] == \
+        "https://nomad.physik.hu-berlin.de/backend/api/v1"
+    assert "http://localhost:8000/nomad-oasis/api/v1" in api_url_candidates("http://localhost:8000/nomad-oasis/gui/v2/")
+    assert api_url_candidates("https://x.org/backend/api/v1/uploads") == ["https://x.org/backend/api/v1"]
+    assert api_url_candidates("production") == ["production"]
+    app = App(work_dir=str(tmp_path / "w"))
+    app.w_nm_url.value = "custom"
+    app.w_nm_custom.value = "Not signed in to NOMAD: open the dashboard"
+    assert not app.connect() and "enter the address of the NOMAD" in app.w_banner.value
+    root = mock.url.split("/api/v1")[0]
+    app.w_nm_custom.value, app.w_nm_token.value = root + "/", TOKEN
+    assert app.connect(), app.w_banner.value
+    assert app.client.url.endswith("/api/v1")

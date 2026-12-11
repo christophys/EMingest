@@ -67,8 +67,9 @@ def api_candidates(headers, root_path):
 
 def connect(app, token, candidates, public_url=None):
     if not token:
-        app.w_banner.value = ("<small>Not signed in to NOMAD: open the dashboard from the NOMAD GUI, or give an API "
-                              "token below.</small>")
+        app.w_banner.value = ("<small>Not signed in to NOMAD: open the dashboard from the NOMAD GUI at the same "
+                              "address you signed in with (e.g. localhost and 127.0.0.1 count as different), or "
+                              "connect with an API token in tab 4.</small>")
         return False
     err = ""
     for url in candidates:

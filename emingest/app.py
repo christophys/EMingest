@@ -41,7 +41,7 @@ from . import elabftw as elab
 from . import eln as elnm
 from . import meta_templates as mtpl
 from . import metadata as md
-from .nomad import NomadClient, NomadError
+from .nomad import NOMAD_URLS, NomadClient, NomadError
 from .nomad_project import NEW, ProjectError, ProjectPicker, create_project, upload_button
 from .nomad_tree import UploadTree
 from .progress import StepProgress
@@ -1368,7 +1368,8 @@ class App:
                                    value=nomad_url if nomad_url in ("production", "test") else "custom",
                                    layout=_L(width="200px"))
         self.w_nm_custom = W.Text(value="" if nomad_url in ("production", "test") else nomad_url,
-                                  placeholder="https://…/api/v1", layout=_L(width="360px"))
+                                  placeholder="https://… (the NOMAD or its …/api/v1)",
+                                  layout=_L(width="360px"))
         self.w_nm_token = W.Password(value=token or "", placeholder="API token (NOMAD: user menu → API tokens)",
                                      layout=_L(width="360px"))
         b_conn = W.Button(description="connect", icon="plug", layout=_L(width="110px"))
@@ -1443,12 +1444,23 @@ class App:
         if url is None:
             url = self.w_nm_custom.value.strip() if self.w_nm_url.value == "custom" else self.w_nm_url.value
         token = self.w_nm_token.value if token is None else token
-        try:
-            c = NomadClient(url, token, timeout=30)
-            c.public_url = public_url
-            me = c.me()
-        except NomadError as e:
-            self.w_banner.value = _ok(f"not connected: {e}", False)
+        url = str(url or "").strip()
+        if url not in NOMAD_URLS and not re.match(r"^https?://[^\s/]+", url):
+            self.w_banner.value = _ok("not connected: enter the address of the NOMAD, e.g. "
+                                      "https://nomad.physik.hu-berlin.de (or its API address …/api/v1)", False)
+            return False
+        err = None
+        for cand in api_url_candidates(url):
+            try:
+                c = NomadClient(cand, token, timeout=30)
+                c.public_url = public_url
+                me = c.me()
+                break
+            except NomadError as e:
+                if err is None or "(404)" in str(err) or "not reachable" in str(err):
+                    err = e                      # keep the most telling error (e.g. 401 over 404)
+        else:
+            self.w_banner.value = _ok(f"not connected: {err}", False)
             return False
         self.client = c
         self._me = dict(me or {})
@@ -1739,6 +1751,23 @@ class App:
             if self.steps.has("action"):
                 self.steps.update("action", None, f"{s.lower()} on a NOMAD worker")
             time.sleep(every)
+
+
+def api_url_candidates(url):
+    """API addresses to try for what the user typed: the API address itself, or the address of the NOMAD (GUI)
+    -- then its usual API paths (/backend/api/v1 of NOMAD 2 Oases, /nomad-oasis/api/v1, /fairdi/nomad/latest/...,
+    /api/v1)."""
+    url = str(url or "").strip()
+    if url in NOMAD_URLS or "/api/v1" in url:
+        return [url.split("/api/v1")[0] + "/api/v1" if "/api/v1" in url else url]
+    base = re.sub(r"/(gui|ui)(/.*)?$", "", url.rstrip("/"))
+    if base.endswith("/api"):
+        return [base + "/v1"]
+    out = [base + p for p in ("/backend/api/v1", "/nomad-oasis/api/v1", "/fairdi/nomad/latest/api/v1", "/api/v1")]
+    root = re.match(r"^(https?://[^/]+)", base)
+    if root and root.group(1) != base:              # e.g. https://host/nomad-oasis
+        out += [root.group(1) + "/backend/api/v1"]
+    return list(dict.fromkeys(out))
 
 
 def show(**kw):
