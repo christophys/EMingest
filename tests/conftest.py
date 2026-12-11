@@ -11,6 +11,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from mocks import MockElab, MockNomad  # noqa: E402
 
+# the older tests check the original file names; the file naming convention is tested in test_naming.py
+os.environ.setdefault("EMINGEST_NAMING", "off")
+
 
 def make_files(d):
     """Synthetic TEM files of several kinds and formats (hyperspy / rosettasciio writers)."""

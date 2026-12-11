@@ -173,3 +173,32 @@ def test_knowledge_base_from_a_nomad_project(mock, tmp_path):
 def test_parse_json_is_forgiving():
     assert assistant.parse_json('Here: {"a": 1, "b": null,}', ["a", "b"]) == {"a": 1}
     assert assistant.parse_json("no json", ["a"]) == {}
+
+
+def test_dialog_proposes_names_after_the_convention(mock, tem_files, tmp_path):
+    import os
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.w_naming.value = True
+    app.chat.kb.add_yaml("naming:\n  projects:\n    A01: CRC 1772 project A01\n", "test")
+    app.chat.llm = None
+    app.add_local(os.path.join(tem_files, "image.tif"))
+    app.wait_inspected()
+    m = app.get_meta()
+    m["sample"]["name"] = "CNT on graphene"
+    m["users"] = [{"name": "Max Mustermann", "role": "operator"}]
+    app.set_meta(m)
+    ch = app.chat
+    ch.start()
+    ch.step = "naming"
+    out = ch._ask("naming")
+    assert "project" in out[-1]["html"] and ("A01 – CRC 1772 project A01", "A01") in out[-1]["choices"]
+    ch.choose("A01")
+    assert app.w_nc["proj"].value == "A01"
+    last = ch.history[-1]
+    assert "A01_MM_" in last["html"] and "image.tif" in last["html"]
+    ch.choose("__sample__")
+    ch.say("CNTonG")
+    assert app.w_nc["sample"].value == "CNTonG" and "A01_MM_TEM_CNTonG_Img_" in ch.history[-1]["html"]
+    ch.choose(assistant.YES)
+    assert ch.step in ("summary", "fill")

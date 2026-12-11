@@ -34,3 +34,15 @@ co-authors of the project and can edit its metadata.
 ## Upload and conversion
 The files are uploaded into the project; EMingest converts them to NeXus NXem, either right away or on a NOMAD
 worker for large data. The original files are kept next to the NeXus files.
+
+## File names and README
+EMingest names folders and files after the file naming convention of the CRC 1772 (FU / HU research data
+management), which is used for all data:
+`{PROJ}_{NAMEABR}_{EXP}_{SAMPLE}_{MEAS}_{YYYYMMDD}_{###}_{version}.{ext}`, e.g.
+`A01_MM_TEM_CNTonG_Img_20270101_018.dm4`. PROJ is the project code (e.g. A01), NAMEABR the initials of the data
+creator, EXP the technique (TEM, STEM, SEM), SAMPLE a short sample code, MEAS the measurement (Img, Diff, EELS,
+EDX, 4D ...), then the date of acquisition, a sequence number and, for processed data, the version or processing
+stage (BG, FT ...). Only letters, digits and dashes inside a field, underscores between fields, ideally at most
+50 characters. The session folder is `{PROJ}_{NAMEABR}_{EXP}_{SAMPLE}_{YYYYMMDD}` in `EM/`. Every folder gets a
+README.md that explains the codes, the contents and the provenance, and lists the original file names; an
+existing README is never overwritten -- keep it up to date.

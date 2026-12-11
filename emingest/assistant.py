@@ -125,7 +125,7 @@ class KnowledgeBase:
     """Merged knowledge of all sources (see module docstring)."""
 
     def __init__(self):
-        self.data = {"instruments": [], "sample_types": [], "questions": {}, "glossary": {}}
+        self.data = {"instruments": [], "sample_types": [], "questions": {}, "glossary": {}, "naming": {}}
         self.chunks = []            # (source, heading, text)
         self.sources = []
 
@@ -141,6 +141,9 @@ class KnowledgeBase:
         for k in ("questions", "glossary"):
             if isinstance(d.get(k), dict):
                 self.data[k].update({str(a): str(b) for a, b in d[k].items() if b})
+        for k, v in (d.get("naming") or {}).items():       # codes of the file naming convention
+            if isinstance(v, dict):
+                self.data["naming"].setdefault(k, {}).update({str(a): str(b) for a, b in v.items()})
         for term, expl in (d.get("glossary") or {}).items():
             self.chunks.append((source, str(term), f"{term}: {expl}"))
         self.sources.append(source)
@@ -323,6 +326,15 @@ class Context:
     def apply_file_hints(self):                 # metadata of the files into the empty fields
         pass
 
+    def naming_codes(self):                     # codes of the file naming convention (emingest.naming)
+        return {}
+
+    def set_naming(self, key=None, value=None, enabled=None):
+        pass
+
+    def naming_preview(self):                   # ([rows of naming.plan], folder) -- [] if the convention is off
+        return [], ""
+
     def upload(self):                           # start the upload (tab 4); returns a status text
         return ""
 
@@ -332,7 +344,7 @@ class Assistant:
     messages: dicts ``{"role": "bot" | "user", "html": ..., "choices": [(label, value)]}``."""
 
     STEPS = ("project", "files", "experiment", "times", "instrument", "sample_name", "sample_id", "composition",
-             "physical_form", "preparation", "description", "users", "summary")
+             "physical_form", "preparation", "description", "users", "naming", "summary")
 
     def __init__(self, ctx, llm=None, kb=None, log=None):
         self.ctx = ctx
@@ -556,6 +568,29 @@ class Assistant:
                 return [self._bot(f"Who operated the microscope? Was it you, <b>{_esc(me['name'])}</b>?",
                                   [("✔ It was me", YES), ("Someone else", EDIT)])]
             return [self._bot(q("Who operated the microscope? (name, and ORCID if you know it)"))]
+        if step == "naming":
+            codes = self.ctx.naming_codes()
+            if not codes:
+                return self._goto("summary")
+            projects = (self.kb.data.get("naming") or {}).get("projects") or {}
+            if codes.get("proj") in ("", "PRJ") and not self.pending.get("proj_asked"):
+                self.pending = {"proj_asked": True, "ask": "proj"}
+                ch = [(f"{c} – {n}"[:40], c) for c, n in list(projects.items())[:8]]
+                return [self._bot("Your files will get names after the file naming convention "
+                                  "<code>PROJ_NAMEABR_EXP_SAMPLE_MEAS_YYYYMMDD_###</code>, so that everybody can "
+                                  "read and sort them. What is the code of your project (e.g. A01 in the CRC 1772, "
+                                  "or a short code of your group)?", ch + [("– no project code", SKIP)])]
+            rows, folder = self.ctx.naming_preview()
+            ex = "".join(f"<br><code>{_esc(r['original'])}</code> → <code>{_esc(r['name'])}</code>"
+                         for r in [r for r in rows if r["primary"]][:3])
+            self.pending = {"proj_asked": True}
+            return [self._bot(f"Your data will go into the folder <code>{_esc(folder)}</code>, and the files will be "
+                              f"named like this:{ex}<br>(the NeXus files get the same names; a README.md describes "
+                              f"the codes and lists the original names). OK?",
+                              [("✔ Yes", YES), (f"✎ Project {codes.get('proj')}", "__proj__"),
+                               (f"✎ Initials {codes.get('nameabr')}", "__nameabr__"),
+                               (f"✎ Sample {codes.get('sample')}", "__sample__"),
+                               ("Keep the original names", "__off__")])]
         if step == "summary":
             req = self._missing()
             if req and not repeat and not getattr(self, "_missing_asked", False):
@@ -608,7 +643,8 @@ class Assistant:
                                                            m["instrument"].get("voltage_kV") and
                                                            f"{m['instrument']['voltage_kV']} kV") if x)),
                 ("People", ", ".join(u.get("name", "") for u in m.get("users") or [] if u.get("name"))),
-                ("Files", str(len(self.ctx.files())))]
+                ("Files", str(len(self.ctx.files()))),
+                ("Folder", (self.ctx.naming_preview() or ([], ""))[1])]
         t = "".join(f"<tr><td style='padding:1px 8px 1px 0;color:#555'>{_esc(a)}</td><td>{_esc(b or '–')}</td></tr>"
                     for a, b in rows)
         msg = f"Here is what I have:<table style='font-size:13px'>{t}</table>"
@@ -673,7 +709,7 @@ class Assistant:
         if val == EDIT:
             self.pending = {}
             return self._ask(step, repeat=True)
-        if val == SKIP and step != "fill":
+        if val == SKIP and step not in ("fill", "naming"):
             return self._goto(self._next(step))
         handler = getattr(self, f"_h_{step}", None)
         if handler:
@@ -845,7 +881,7 @@ class Assistant:
             self.pending = {}
             return self._ask("users")
         if val == YES:
-            return self._goto("summary")
+            return self._goto(self._next("users"))
         if val == "__add__":
             return [self._bot("Who else? (name, and ORCID if you know it)")]
         d = self._llm_extract("name: full name of the person; orcid: the ORCID iD if given; role: e.g. operator, "
@@ -863,6 +899,36 @@ class Assistant:
         self._update("users", users)
         return self._ask("users")
 
+    def _h_naming(self, val, typed, m):
+        ask = self.pending.get("ask")
+        if ask and typed:
+            from .naming import clean
+            v = clean(val, 12 if ask == "sample" else 20)
+            if v:
+                self.ctx.set_naming(ask, v)
+            self.pending = {"proj_asked": True}
+            return self._ask("naming")
+        if ask == "proj" and not typed and val not in (SKIP, YES):
+            self.ctx.set_naming("proj", str(val))
+            self.pending = {"proj_asked": True}
+            return self._ask("naming")
+        if val == SKIP and ask == "proj":
+            self.pending = {"proj_asked": True}
+            return self._ask("naming")
+        if val == "__off__":
+            self.ctx.set_naming(enabled=False)
+            return [self._bot("OK, the files keep their names.")] + self._goto("summary")
+        q = {"__proj__": ("proj", "The project code (letters, digits, dashes; e.g. A01)?"),
+             "__nameabr__": ("nameabr", "Your initials (or those of the data creator)?"),
+             "__sample__": ("sample", "A short code for the sample (at most 12 letters, digits or dashes, e.g. "
+                                      "BTOonSTO, CNT-G, Os80)?")}.get(val)
+        if q:
+            self.pending = {"proj_asked": True, "ask": q[0]}
+            return [self._bot(q[1])]
+        if val == YES:
+            return self._goto("summary")
+        return self._ask("naming")
+
     def _h_summary(self, val, typed, m):
         if val == "__upload__":
             msg = self.ctx.upload()
@@ -870,7 +936,7 @@ class Assistant:
         if val == "__change__":
             ch = [("Title", "experiment"), ("Time", "times"), ("Microscope", "instrument"), ("Specimen", "sample_name"),
                   ("Composition", "composition"), ("Form", "physical_form"), ("Preparation", "preparation"),
-                  ("Aim", "description"), ("People", "users"), ("Project", "project")]
+                  ("Aim", "description"), ("People", "users"), ("File names", "naming"), ("Project", "project")]
             self.step = "change"
             return [self._bot("What do you want to change?", ch)]
         if typed:

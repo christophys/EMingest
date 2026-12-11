@@ -17,7 +17,10 @@ EMingest is a NOMAD plugin (dashboard + action + ELN schema) and a small Python 
 3. **store** everything in a NOMAD project, built on NOMAD's **base sections** (the session as `Measurement`, the
    specimen as `CompositeSystem`, the microscope as `Instrument`, shared by all its data sets), plus the data
    **converted to NXem**, either right away or by a NOMAD **action** on a worker;
-4. or let the **chatbot** (tab 5) guide a first-time user through all of it: it asks the right questions,
+4. **name** folders and files after the **file naming convention** of the CRC 1772 research data management
+   (`{PROJ}_{NAMEABR}_{EXP}_{SAMPLE}_{MEAS}_{YYYYMMDD}_{###}_{version}.{ext}`) and write a **README.md** for each
+   folder that explains the codes, the contents and the provenance;
+5. or let the **chatbot** (tab 5) guide a first-time user through all of it: it asks the right questions,
    suggests answers from the files, earlier data sets and a knowledge base that you can extend, and uploads.
 
 The dashboard runs inside NOMAD and uses your NOMAD login; the same app also runs in Jupyter, Voilà or as a
@@ -217,6 +220,43 @@ linked to their NOMAD accounts where possible). With *also make the users with a
 project* (tab 4, on by default) those users also become **co-authors of the upload**, so they can add and edit
 metadata of their data while it is not published; untick it to list them as authors only.
 
+### File names and README files
+
+EMingest follows the *File Naming Convention* worksheet of the CRC 1772 (V02; FU / HU research data management,
+after [K. Briney, doi:10.7907/894q-zr22](https://doi.org/10.7907/894q-zr22)) for all data, not only those of the
+CRC (tab 4, *file names*; on by default, `EMINGEST_NAMING=off` to switch it off):
+
+```
+EM/A01_MM_TEM_CNTonG_20171130/                                 {PROJ}_{NAMEABR}_{EXP}_{SAMPLE}_{YYYYMMDD}
+  README.md
+  A01_MM_TEM_CNTonG_Img_20171130_001.nxs                       NXem file: same name as its data file
+  A01_MM_STEM_CNTonG_EDX-SI_20170321_001.nxs
+  original_data/README.md
+  original_data/A01_MM_TEM_CNTonG_Img_20171130_001.emd         was "1532 Camera Ceta.emd"
+  original_data/A01_MM_STEM_CNTonG_EDX-SI_20170321_001.emd     was "fei_SI_SuperX-HAADF_10frames_10x50.emd"
+```
+
+* **PROJ** project code (tab 4, or asked by the chatbot; known codes from the knowledge base), **NAMEABR** initials
+  of the operator, **EXP** TEM / STEM (4D-STEM, spectrum images, STEM mode) / SEM / FIB, **SAMPLE** a short sample
+  code (given, or made from the name with known abbreviations -- carbon nanotubes on graphene → `CNTonG` --, the
+  formula, the components or the sample ID; at most 12 characters), **MEAS** from the kind of data (Img, Diff,
+  EELS, EDX, Sp, 4D, SI, EELS-SI, EDX-SI, FS, TS, ...), the **date of acquisition** from the file, a **sequence
+  number** in the order of acquisition, an optional **version** (processing stage, e.g. BG);
+* only letters, digits and dashes within a field; names longer than 50 characters are flagged in the preview
+  (*Preview names* in tab 4); sidecar files (`.mdoc`, Nion `.json`) are renamed with their data file, files in
+  subfolders keep their subfolder; the original names are kept in the ELN entry and in the README;
+* **README.md** in the data-set folder and in `original_data/`, after the worksheet's template: version, author,
+  overview, the naming convention with every code used and its meaning, dataset contents, experiment summary and
+  provenance (instrument, high tension, acquisition times, owner / location, sample, people with ORCID), and a
+  measurement table with the original file names. An existing README is never overwritten -- it is yours to
+  extend and keep up to date;
+* the codes and their meanings (projects, experiments, measurements, versions, sample abbreviations) can be
+  extended in the knowledge base (`naming:` in a YAML file, see `emingest/assistant_kb/knowledge.yaml`), e.g. the
+  project codes of your CRC; batch ingestion of TEM sessions (tab 3) uses the same convention (folder template
+  `EM/{convention}`).
+
+![Tab 4: names after the file naming convention](docs/screenshots/09_file_names.png)
+
 ---
 
 ## 5 · Chatbot
@@ -224,7 +264,9 @@ metadata of their data while it is not published; untick it to list them as auth
 The **Chatbot** tab guides a first-time user: it asks one thing at a time -- the NOMAD project (or a new one), the
 files, a title for the session, when it took place, the microscope, the specimen (name, ID, composition, form,
 preparation), the aim, the people -- and fills in tabs 1–4. Every question comes with a suggestion where there is
-one, confirmed with one click: time stamps and metadata of the files, the user's NOMAD account, microscopes of
+one, confirmed with one click -- including the project code and the file names after the naming convention
+(it shows how the files will be named and lets you change project code, initials and sample code): time stamps and
+metadata of the files, the user's NOMAD account, microscopes of
 earlier data sets (metadata templates, instrument entries in NOMAD), the knowledge base. Free answers ("a BaTiO3
 film on SrTiO3, FIB lamella", "ultramicrotome sections, 70 nm, OsO4 and uranyl acetate on 18 Nov") are turned into
 field values by a language model; questions ("what is the physical form?") are answered in between. At the end it

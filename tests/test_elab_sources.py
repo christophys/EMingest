@@ -4,6 +4,7 @@
 and over SSH), batch ingestion (library, command line, dashboard)."""
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -358,3 +359,23 @@ def test_app_eln_file_already_in_nomad(eln, mock, tmp_path):
     app._eln_open()
     assert "team.eln" in app.w_eln_info.value and "1 TEM session" in app.w_eln_info.value, app.w_eln_info.value
     assert app._elab_fetch() and "TEM session #42" in app.w_el_status.value
+
+
+def test_ingest_session_with_naming_convention(eln, acq, mock):
+    c = ElnArchiveClient(ElnArchive(eln))
+    rules = [("/mnt/storage", str(acq))]
+    r = ingest.ingest_session(c, 42, client=mock_client(mock), upload_id="U1", rules=rules, conversion="none",
+                              folder_template="EM/{convention}",
+                              naming={"codes": {"proj": "A01"}, "kb": {}, "readme": True})
+    assert r["status"] == "ok", r["message"]
+    f = r["folder"]
+    assert f.startswith("EM/A01_") and f.count("_") == 4, f
+    up = mock.uploads["U1"]
+    data = [k for k in up if k.startswith(f + "/original_data/") and not k.endswith("README.md")]
+    pre = f.split("/")[1].rsplit("_", 1)[0] + "_"
+    assert data and all(re.match(r"A01_AL_S?TEM_BTOonSTO12_[A-Za-z0-9-]+_\d{8}_\d{3}\.", k.split("/")[-1])
+                        for k in data), data
+    assert any("_STEM_" in k and "_4D_" in k for k in data)                         # 4D-STEM data set
+    assert any(k.startswith(f + "/original_data/area1/" + pre) for k in data)          # subfolder kept
+    readme = up[f"{f}/README.md"].decode()
+    assert "## File naming convention" in readme and "A01" in readme and f"{f}/original_data/README.md" in up

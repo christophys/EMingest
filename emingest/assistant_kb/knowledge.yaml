@@ -43,6 +43,42 @@ sample_types:
     keywords: [powder, crushed]
     physical_form: powder
 
+# Codes of the file naming convention {PROJ}_{NAMEABR}_{EXP}_{SAMPLE}_{MEAS}_{YYYYMMDD}_{###}_{version}.{ext}
+# (CRC 1772 worksheet "File Naming Convention", V02).  Each map: code -> meaning (written into the README.md).
+naming:
+  projects: {}
+  #  A01: CRC 1772 project A01
+  #  Z01: CRC 1772 project Z01 (central)
+  experiments:
+    TEM: Transmission Electron Microscopy
+    STEM: Scanning Transmission Electron Microscopy
+    SEM: Scanning Electron Microscopy
+    FIB: Focused Ion Beam microscopy
+  measurements:
+    HRTEM: High-Resolution TEM imaging
+    SAED: Selected area electron diffraction
+    EDX: Energy-dispersive X-ray spectroscopy
+    EELS: Electron energy-loss spectroscopy
+    4D: 4D-STEM
+    Ptyc: Ptychography
+  # file kind -> code used in the names (defaults: image Img, diffraction pattern Diff, spectrum Sp / EELS / EDX,
+  # 4D-STEM 4D, spectrum image SI, focal series FS, tilt series TS, ...)
+  measurement_codes: {}
+  versions:
+    BG: Background subtraction
+    FT: Fourier filtering
+    PSD: Particle size distribution
+    COMP: Composition of sample from EDX
+    ES: Energy spectrum after BG subtraction of EELS data
+    DA: Diffraction analysis
+  samples:
+    MoS2: Molybdenum disulfide
+    G: Graphene
+    BN: Boron nitride
+    AuNPs: Gold nanoparticles
+    CNT: Carbon nanotube(s)
+    2WCNT: Double-wall CNTs
+
 # Better wording of questions (key: step of the dialog).
 questions: {}
 #  sample_name: "How do you call the specimen (as in your lab book)?"

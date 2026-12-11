@@ -1048,7 +1048,8 @@ class App:
         self.w_b_ids = W.Text(placeholder="session IDs: 12, 15-18", layout=_L(width="300px"))
         self.w_b_all = W.Checkbox(value=False, description="all TEM sessions of the .eln file", indent=False,
                                   layout=_L(width="auto"))
-        self.w_b_folder = W.Text(value="tem/session_{id}_{title}", description="folder",
+        self.w_b_folder = W.Text(value="", placeholder="EM/{convention}  (or e.g. tem/session_{id}_{title})",
+                                 description="folder",
                                  style={"description_width": "50px"}, layout=_L(width="360px"))
         b_check = W.Button(description="check", icon="list-check", layout=_L(width="100px"))
         b_check.on_click(lambda _: threading.Thread(target=self._batch, kwargs=dict(dry_run=True),
@@ -1315,10 +1316,14 @@ class App:
                 r = ingest.ingest_session(
                     source, sid, client=client, upload_id=uid, zone=self.w_el_tz.value.strip() or ts.DEFAULT_TZ,
                     rules=ts.parse_rules(self.w_map.value), location_kw=self._ssh_kw(),
-                    folder_template=self.w_b_folder.value.strip() or "tem/session_{id}_{title}",
+                    folder_template=self.w_b_folder.value.strip() or ("EM/{convention}" if self.w_naming.value
+                                                                      else "tem/session_{id}_{title}"),
                     schema="plugin" if self.w_schema.value else "core", conversion=self.w_conv.value,
                     max_gb=self.w_max_gb.value, work_dir=self.work_dir, callback=cb, dry_run=dry_run,
-                    allowed_local_roots=self._local_roots())
+                    allowed_local_roots=self._local_roots(),
+                    naming={"codes": {k: w.value for k, w in self.w_nc.items() if w.value.strip()},
+                            "kb": self._kb_naming(), "readme": self.w_readme.value,
+                            "generator": f"EMingest {__version__}"} if self.w_naming.value else None)
                 rows.append(r)
                 self.w_b_table.value = self._batch_html(rows)
             ok = sum(1 for r in rows if r["status"] in ("ok", "checked"))
@@ -1581,7 +1586,7 @@ class App:
         self.conn_box = W.VBox([W.HBox([self.w_nm_url, self.w_nm_custom]), W.HBox([self.w_nm_token, b_conn])])
         self.w_conn_status = W.HTML()
         self.conn_box.children = tuple(self.conn_box.children) + (self.w_conn_status,)
-        self.w_folder = W.Text(placeholder="folder in the upload (default: tem/<title>)", layout=_L(width="420px"))
+        self.w_folder = W.Text(placeholder="folder in the upload (default: EM/<PROJ>_<NAMEABR>_<EXP>_<SAMPLE>_<date>)", layout=_L(width="420px"))
         self.w_name = W.Text(placeholder="base name of the ELN files (default: from the title)",
                              layout=_L(width="420px"))
         self.w_folder.observe(lambda ch: self.tree.set_folder(ch["new"].strip().strip("/"), notify=False),
@@ -1591,6 +1596,27 @@ class App:
                                  style={"description_width": "initial"})
         self.w_orig_name = W.Text(value=ORIGINALS, placeholder=ORIGINALS, layout=_L(width="180px"))
         self.w_orig_note = W.HTML()
+        # file naming convention (emingest.naming) and README files
+        self.w_naming = W.Checkbox(value=os.environ.get("EMINGEST_NAMING", "on") != "off", indent=False,
+                                   layout=_L(width="auto"), style={"description_width": "initial"},
+                                   description="name folder and files after the file naming convention")
+        self.w_readme = W.Checkbox(value=True, indent=False, layout=_L(width="auto"),
+                                   style={"description_width": "initial"},
+                                   description="write README.md files (only where the folder has none yet)")
+        self.w_nc = {k: W.Text(placeholder=k.upper(), layout=_L(width=w), description=d,
+                               style={"description_width": "initial"})
+                     for k, d, w in (("proj", "PROJ", "130px"), ("nameabr", "NAMEABR", "150px"),
+                                     ("exp", "EXP", "120px"), ("sample", "SAMPLE", "200px"),
+                                     ("version", "version", "150px"))}
+        self.w_nc["proj"].tooltip = "project code, e.g. A01 (CRC 1772) or your group's code"
+        self.w_nc["nameabr"].tooltip = "initials of the data creator"
+        self.w_nc["sample"].tooltip = "short sample code (letters, digits, dashes; at most 12)"
+        self.w_nc["version"].tooltip = "version or processing stage (empty: raw data)"
+        b_names = W.Button(description="Preview names", icon="eye", layout=_L(width="150px"))
+        b_names.on_click(lambda _: threading.Thread(target=self.preview_names, daemon=True).start())
+        self.w_names = W.HTML()
+        self.naming_box = W.VBox([W.HBox([self.w_naming, b_names]),
+                                  W.HBox(list(self.w_nc.values())), self.w_readme, self.w_names])
         self.w_coauthors = W.Checkbox(value=True, indent=False, style={"description_width": "initial"},
                                       layout=_L(width="auto"),
                                       description="also make the users with a NOMAD account (tab 2) co-authors of "
@@ -1634,6 +1660,7 @@ class App:
         ui = W.VBox([self.conn_box, self.project.box,
                      W.HBox([lab("folder"), self.w_folder]), W.HBox([lab("name"), self.w_name]),
                      W.HBox([lab("original data"), self.w_orig, self.w_orig_name, self.w_orig_note]),
+                     W.HBox([lab("file names"), self.naming_box]),
                      W.HBox([lab("ELN"), self.w_schema]),
                      W.HBox([lab("authors"), self.w_coauthors]),
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
@@ -1709,10 +1736,67 @@ class App:
         self.project.refresh()
 
     # ------------------------------------------------------------------ preparing and pushing
+    def naming_codes(self):
+        """Codes of the file naming convention: the fields of tab 4, else suggestions from the metadata."""
+        from . import naming
+        meta = self.get_meta()
+        c = naming.default_codes(meta, self._kb_naming())
+        c.update({k: naming.clean(w.value) for k, w in self.w_nc.items() if naming.clean(w.value)})
+        return c
+
+    def _kb_naming(self):
+        chat = getattr(self, "chat", None)
+        return (chat.kb.data.get("naming") if chat else None) or {}
+
+    def naming_plan(self, meta=None):
+        """[(rows of emingest.naming.plan), folder name] for the files of tab 1 (empty if the convention is off)."""
+        from . import ingest, naming
+        meta = meta or self.get_meta()
+        if not self.w_naming.value:
+            return [], ""
+        self.wait_inspected()
+        with self.lock:
+            infos = [dict(f, kind=self.kind(f)) for f in self.files.values()
+                     if not f.get("nomad_path") and not f["name"].lower().endswith(".eln")
+                     and not f["name"].lower().endswith(ingest.META_SUFFIXES)]
+        codes = self.naming_codes()
+        rows = naming.plan(infos, meta, codes, self._kb_naming())
+        return rows, naming.folder_name(meta, codes, self._kb_naming(), rows)
+
+    def preview_names(self):
+        from . import naming
+        try:
+            rows, fold = self.naming_plan()
+        except Exception as e:  # noqa: BLE001
+            self.w_names.value = _ok(f"no preview: {e}", False)
+            return
+        if not self.w_naming.value:
+            self.w_names.value = "<small>files keep their names</small>"
+            return
+        for k, v in self.naming_codes().items():            # show the suggestions as placeholders
+            if k in self.w_nc:
+                self.w_nc[k].placeholder = v or k.upper()
+        meta = self.get_meta()
+        name, folder = self._names(meta)
+        probs = naming.problems(rows)
+        tr = "".join(f"<tr><td>{html.escape(r['original'])}</td><td>→</td><td><code>{html.escape(r['name'])}</code>"
+                     f"{' <span style=color:#ef6c00>(' + str(len(r['name'])) + ' chars)</span>' if len(r['name']) > naming.MAX_LEN else ''}"
+                     f"</td></tr>" for r in rows[:40])
+        more = f"<tr><td colspan=3>… {len(rows) - 40} more</td></tr>" if len(rows) > 40 else ""
+        self.w_names.value = (f"<small>folder <code>{html.escape(folder)}</code> · pattern "
+                              f"<code>{naming.PATTERN}</code></small><table style='font-size:12px'>{tr}{more}</table>"
+                              + (f"<small style='color:#ef6c00'>{html.escape('; '.join(probs[:5]))}</small>"
+                                 if probs else ""))
+
     def _names(self, meta):
         alias = meta["entry"].get("experiment_alias") or meta["sample"].get("name") or time.strftime("%Y%m%d_%H%M")
-        name = safe_name(self.w_name.value or alias)
-        folder = self.w_folder.value.strip().strip("/") or f"tem/{safe_name(alias)}"
+        conv = ""
+        if self.w_naming.value:
+            from . import naming
+            conv = self.naming_plan(meta)[1]
+        name = safe_name(self.w_name.value or conv or alias)
+        folder = self.w_folder.value.strip().strip("/") or (f"{naming.TOP_FOLDER}/{conv}" if conv else
+                                                            f"tem/{safe_name(alias)}")
         if ".." in folder.split("/"):
             raise ValueError("invalid folder")
         return name, folder
@@ -1746,14 +1830,43 @@ class App:
         orig = self.w_orig_name.value.strip().strip("/") or ORIGINALS if self.w_orig.value else ""
         if in_nomad:                                     # retry: the data files are already in the project
             files = [dict(f, nomad_path=in_nomad[f["name"]]) if f["name"] in in_nomad else f for f in files]
+        rename, readmes = {}, {}
+        if self.w_naming.value and not in_nomad:
+            from . import naming
+            rows, _fold = self.naming_plan(meta)
+            rename = {r["path"]: r["name"] for r in rows}
+            if self.w_readme.value:
+                readmes = self._readmes(meta, rows, folder, orig)
         ds = ingest.build_dataset(files, meta, name, folder, out, schema="plugin" if self.w_schema.value else "core",
                                   conversion=conversion or self.w_conv.value, max_gb=self.w_max_gb.value,
-                                  callback=cb, originals=orig, stop=self._stop_req.is_set)
+                                  callback=cb, originals=orig, stop=self._stop_req.is_set, rename=rename,
+                                  readmes=readmes)
         if ds["workflow"]:
             self.w_result.value = self._results_html(ds["results"]) + elnm.preview_svg(ds["workflow"])
         if report:
             self.w_push_status.value = _ok(f"✔ written into {out}")
         return ds
+
+    def _readmes(self, meta, rows, folder, orig):
+        """README.md of the data-set folder and of its folder of original data -- only where NOMAD has none yet
+        (an existing README is never overwritten)."""
+        from . import naming
+        uid = self.project.w_sel.value if self.client else None
+        from .nomad_project import NEW
+        out = {}
+        gen = f"EMingest {__version__}"
+        cand = {"README.md": naming.readme(meta, rows, folder, self.naming_codes(), self._kb_naming(),
+                                           originals=orig, generator=gen,
+                                           nxs=(self.w_conv.value != "none"))}
+        if orig:
+            cand[f"{orig}/README.md"] = naming.readme(meta, rows, f"{folder}/{orig}", self.naming_codes(),
+                                                      self._kb_naming(), generator=gen, kind="originals")
+        for rel, text in cand.items():
+            if uid and uid != NEW and self.client.raw_exists(uid, f"{folder}/{rel}"):
+                self.log(f"{folder}/{rel} exists already: kept as it is")
+                continue
+            out[rel] = text
+        return out
 
     def _entity_refs(self, meta):
         """Existing sample / instrument entries in NOMAD with the same ID (base-section ``lab_id``): the data set
@@ -1948,7 +2061,7 @@ class App:
             from . import ingest
             data = ingest.action_input(p, uid, self.w_max_gb.value)
             self._retry = {"upload_id": uid, "data": data, "folder": p["folder"],
-                           "in_nomad": {os.path.basename(d): d for d in p["data_paths"]}}
+                           "in_nomad": dict(p.get("data_map") or {})}
             self._run_action(data)
 
     def _run_action(self, data):
@@ -2149,6 +2262,21 @@ class _AppContext(assistant.Context):
 
     def apply_file_hints(self):
         self.app._apply_file_hints()
+
+    def naming_codes(self):
+        return self.app.naming_codes() if self.app.w_naming.value else {}
+
+    def set_naming(self, key=None, value=None, enabled=None):
+        if enabled is not None:
+            self.app.w_naming.value = bool(enabled)
+        if key in self.app.w_nc:
+            self.app.w_nc[key].value = str(value or "")
+
+    def naming_preview(self):
+        rows, folder = self.app.naming_plan()
+        if not folder:
+            return rows, self.app._names(self.app.get_meta())[1]
+        return rows, self.app._names(self.app.get_meta())[1]
 
     def select_project(self, upload_id, new_name=""):
         from .nomad_project import NEW

@@ -70,7 +70,7 @@ class StoppedError(ValueError):
 
 
 def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="none", max_gb=None, callback=None,
-                  originals=ORIGINALS, stop=None):
+                  originals=ORIGINALS, stop=None, rename=None, readmes=None):
     """ELN entry + eln_data.yaml (+ NXem files, conversion record, workflow for conversion="local") in ``out``.
 
     Layout in the upload: the NXem files (the main data), the ELN entry, ``eln_data.yaml`` and the conversion
@@ -78,7 +78,9 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
     ``originals`` is empty, which needs conversion="local").
 
     ``files``: [dict(path (local), name, kind, format, shape, size, note, nomad_path)]; ``nomad_path``: the file is
-    already in the NOMAD upload at that path (not uploaded again).
+    already in the NOMAD upload at that path (not uploaded again).  ``rename``: {local path: new file name} (file
+    naming convention, :mod:`emingest.naming`; the NXem files get the same names); ``readmes``: {path inside
+    ``folder``: text} of README.md files to add.
     Returns dict(name, folder, items=[(local, path inside folder)], data_paths (paths of the data files in the
     upload), results, workflow, meta, out)."""
     os.makedirs(out, exist_ok=True)
@@ -89,25 +91,42 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
     if conversion != "local" and not originals and any(not f.get("nomad_path") for f in data):
         raise ValueError("the original data must be uploaded for the conversion on NOMAD (or without conversion)")
 
+    rename = {p: n for p, n in (rename or {}).items() if n}
+
+    def new_name(f):
+        return f["name"] if f.get("nomad_path") else rename.get(f["path"]) or f["name"]
+
     def in_upload(f):
         """Path of the data file in the upload ('' if it is not uploaded)."""
         if f.get("nomad_path"):
             return f["nomad_path"].strip("/")
-        return _join(folder, originals, f["name"]) if originals else ""
-    flist = [dict(path=in_upload(f) or f["name"], kind=f.get("kind_user") or f.get("kind"), format=f.get("format"),
-                  shape=f.get("shape"), size=f.get("size"), note=f.get("note"), uploaded=bool(in_upload(f)))
+        return _join(folder, originals, new_name(f)) if originals else ""
+
+    def note(f):
+        n = new_name(f)
+        return "; ".join(x for x in (f.get("note"), f"original name: {f['name']}" if n != f["name"] else "") if x)
+    flist = [dict(path=in_upload(f) or new_name(f), kind=f.get("kind_user") or f.get("kind"), format=f.get("format"),
+                  shape=f.get("shape"), size=f.get("size"), note=note(f), uploaded=bool(in_upload(f)))
              for f in data]
     paths = elnm.write_eln(out, name, meta, flist, prefix=folder, schema=schema)
-    items = [(f["path"], _join(originals, f["name"])) for f in data if originals and not f.get("nomad_path")]
+    items = [(f["path"], _join(originals, new_name(f))) for f in data if originals and not f.get("nomad_path")]
+    for rel, text in (readmes or {}).items():
+        if ".." in rel.split("/") or (rel.split("/")[0] == originals and not originals):
+            continue
+        loc = os.path.join(out, "readme", *rel.split("/"))
+        os.makedirs(os.path.dirname(loc), exist_ok=True)
+        with open(loc, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        items.append((loc, rel))
     items += [(p, os.path.basename(p)) for p in paths.values()]
     rec, workflow = [], None
     if conversion == "local":
         nxdir = os.path.join(out, "nxem")
         results = cv.convert_all([f["path"] for f in data], paths["eln_data"], nxdir, callback=callback,
-                                 max_gb=max_gb, stop=stop)
+                                 max_gb=max_gb, stop=stop, rename=rename)
         if stop and stop():
             raise StoppedError("conversion stopped: nothing was uploaded")
-        by_local = {f["path"]: in_upload(f) or f["name"] for f in data}
+        by_local = {f["path"]: in_upload(f) or new_name(f) for f in data}
         items += [(r["output"], os.path.basename(r["output"])) for r in results if r["status"] == "ok"]
         rec = [dict(r, inputs=[by_local.get(p, p) for p in r["inputs"]],
                     output=_join(folder, os.path.basename(r["output"]))) for r in results]
@@ -119,7 +138,8 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
         items += [(p, os.path.basename(p)) for p in arch.values()]
         workflow = arch["workflow"]
     return {"name": name, "folder": folder, "items": items, "results": rec, "workflow": workflow, "meta": meta,
-            "out": out, "data_paths": [in_upload(f) for f in data if in_upload(f)], "originals": originals}
+            "out": out, "data_paths": [in_upload(f) for f in data if in_upload(f)], "originals": originals,
+            "data_map": {f["name"]: in_upload(f) for f in data if in_upload(f)}}
 
 
 def upload_dataset(client, ds, upload_id, progress=None, tmp_dir=None, wait=True, timeout=1800):
@@ -174,9 +194,12 @@ def collect_session_files(path, dest, location_kw=None, rules=None, progress=Non
 def ingest_session(source, session_id, *, client=None, upload_id=None, zone=ts.DEFAULT_TZ, rules=None,
                    location_kw=None, folder_template="tem/session_{id}_{title}", schema="plugin",
                    conversion="action", max_gb=20.0, work_dir=None, callback=None, allowed_local_roots=None,
-                   dry_run=False):
+                   dry_run=False, naming=None):
     """One TEM session -> one folder of a NOMAD upload.  ``source``: ElabClient / ElnArchiveClient.
-    ``callback(stage, message)``.  Returns dict(session, folder, files, status, message, upload_id, instance)."""
+    ``callback(stage, message)``.  ``naming``: dict(codes, kb, readme, generator) to name folder and files after the
+    file naming convention (:mod:`emingest.naming`; ``{convention}`` in ``folder_template`` is the convention's
+    session folder name) and to add README.md files where the folder has none.
+    Returns dict(session, folder, files, status, message, upload_id, instance)."""
     cb = callback or (lambda *a: None)
     res = {"session": str(session_id), "status": "failed", "message": "", "files": 0, "folder": "",
            "upload_id": upload_id, "instance": None}
@@ -187,7 +210,12 @@ def ingest_session(source, session_id, *, client=None, upload_id=None, zone=ts.D
         meta = md.merge(md.empty(), s["meta"], overwrite=True)
         title = meta["entry"].get("experiment_alias") or f"session {session_id}"
         res["title"] = title
-        folder = folder_template.format(id=session_id, title=safe_name(title)).strip("/")
+        conv_folder = ""
+        if naming is not None:
+            from . import naming as nm
+            conv_folder = nm.folder_name(meta, naming.get("codes"), naming.get("kb"))
+        folder = folder_template.format(id=session_id, title=safe_name(title),
+                                        convention=conv_folder or safe_name(title)).strip("/")
         res["folder"] = folder
         cb("files", f"session {session_id}: collecting {s['path']}")
         pairs, label = collect_session_files(
@@ -209,9 +237,30 @@ def ingest_session(source, session_id, *, client=None, upload_id=None, zone=ts.D
                        (f"; {n_out} outside the session time" if n_out else ""), meta=meta, infos=infos)
             return res
         name = safe_name(title)
+        rename, readmes = {}, {}
+        if naming is not None:
+            from . import naming as nm
+            codes, kbn = naming.get("codes"), naming.get("kb")
+            folder = folder_template.format(id=session_id, title=safe_name(title),
+                                            convention=nm.folder_name(meta, codes, kbn)).strip("/")
+            res["folder"] = folder
+            name = folder.split("/")[-1]
+            rows = nm.plan([dict(i, kind=i.get("kind_user") or i.get("kind")) for i in infos
+                            if not i["name"].lower().endswith(META_SUFFIXES)], meta, codes, kbn)
+            rename = {r["path"]: r["name"] for r in rows}
+            if naming.get("readme", True):
+                gen = naming.get("generator") or "EMingest"
+                cand = {"README.md": nm.readme(meta, rows, folder, codes, kbn, originals=ORIGINALS, generator=gen,
+                                               nxs=conversion != "none")}
+                cand[f"{ORIGINALS}/README.md"] = nm.readme(meta, rows, f"{folder}/{ORIGINALS}", codes, kbn,
+                                                          generator=gen, kind="originals")
+                for rel, text in cand.items():
+                    if client is not None and upload_id and client.raw_exists(upload_id, f"{folder}/{rel}"):
+                        continue
+                    readmes[rel] = text
         cb("prepare", f"session {session_id}: ELN entry" + (" and NXem conversion" if conversion == "local" else ""))
         ds = build_dataset(infos, meta, name, folder, os.path.join(work, "out"), schema=schema,
-                           conversion=conversion, max_gb=max_gb,
+                           conversion=conversion, max_gb=max_gb, rename=rename, readmes=readmes,
                            callback=lambda i, n, nm: cb("convert", f"session {session_id}: NXem {i + 1}/{n} {nm}"
                                                          if nm else f"session {session_id}: NXem done"))
         if client is None:

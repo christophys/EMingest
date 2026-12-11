@@ -335,6 +335,14 @@ class NomadClient:
             time.sleep(POLL if poll is None else poll)
         return s
 
+    def raw_exists(self, upload_id, path):
+        """Is there a file ``path`` in the upload?"""
+        try:
+            r = self._req("GET", f"/uploads/{upload_id}/rawdir/{self._qp(path)}")
+        except NomadError:
+            return False
+        return bool(r.get("file_metadata"))
+
     # ------------------------------------------------------------------ entities (base sections)
     def find_entity(self, lab_id, sections):
         """An entry with this ``lab_id`` (results.eln.lab_ids) whose section is one of ``sections`` (e.g.

@@ -28,7 +28,8 @@ server in a child process of the NOMAD app behind a small proxy.
 Environment variables of the NOMAD app (all optional): `EMINGEST_ELABFTW_URL` (elabFTW server preselected in
 tab 3), `EMINGEST_NOMAD_API` (API address the dashboard uses, default: this NOMAD), `EMINGEST_DASHBOARD_URL`
 (serve the app elsewhere and only link it from NOMAD), `EMINGEST_TIMEZONE` (time zone of dates without one, e.g. in
-OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_LLM_URL`, `EMINGEST_LLM_KEY`, `EMINGEST_LLM_MODEL`, `EMINGEST_LLM` (`off`: chatbot without language
+OME-TIFF headers; default `Europe/Berlin`). `EMINGEST_NAMING` (`off`: keep the file names instead of the file naming convention, see the README).
+`EMINGEST_LLM_URL`, `EMINGEST_LLM_KEY`, `EMINGEST_LLM_MODEL`, `EMINGEST_LLM` (`off`: chatbot without language
 model), `EMINGEST_ASSISTANT_KB_DIR` and `EMINGEST_ASSISTANT_KB_UPLOAD` (knowledge base of the chatbot, see the
 README). `EMINGEST_ACTION_LIMIT_MIN` (default time limit in minutes for the conversion action, after which the dashboard
 stops it and converts here; 0: no limit). `EMINGEST_WAIT_PROCESSING_S` (how long an upload waits while NOMAD still processes the

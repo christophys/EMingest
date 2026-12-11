@@ -157,12 +157,14 @@ def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=No
     return res
 
 
-def output_names(groups, suffix=".nxs"):
+def output_names(groups, suffix=".nxs", rename=None):
     """Unique NXem names <stem>.nxs for the groups -- without spaces and special characters (NOMAD's file viewer
-    could not open 'Ceta 290 kx 1142.nxs', validation report)."""
+    could not open 'Ceta 290 kx 1142.nxs', validation report).  ``rename``: {path of the data file: its new name}
+    (file naming convention: the NXem file gets the stem of the renamed data file)."""
     used, out = set(), []
     for g in groups:
-        st = re.sub(r"[^\w.+-]+", "_", formats._stem(g[0])).strip("_") or "data"
+        src = (rename or {}).get(g[0]) or g[0]
+        st = re.sub(r"[^\w.+-]+", "_", formats._stem(src)).strip("_") or "data"
         n, k = st + suffix, 2
         while n.lower() in used:
             n, k = f"{st}_{k}{suffix}", k + 1
@@ -179,14 +181,14 @@ def convertible(path):
 
 
 def convert_all(paths, eln_yaml, out_dir, callback=None, stop=None, isolate=True, timeout=None, max_gb=None,
-                only=None):
+                only=None, rename=None):
     """Convert all convertible files (grouped with their sidecars) into out_dir.  ``callback(i, n, name)``, ``stop()``
     -> True to stop.  ``only``: base names of the data files to convert.  Returns the list of results."""
     groups = [g for g in formats.group_files(paths) if convertible(g[0])]
     if only:
         sel = {os.path.basename(x) for x in only}
         groups = [g for g in groups if os.path.basename(g[0]) in sel]
-    names = output_names(groups)
+    names = output_names(groups, rename=rename)
     results = []
     for i, (g, n) in enumerate(zip(groups, names)):
         if stop and stop():
