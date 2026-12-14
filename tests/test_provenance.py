@@ -1,4 +1,6 @@
 """Findings of the validation report (E. Rotunno, 10 Dec 2026): native reader, units, event metadata, provenance."""
+import os
+
 import numpy as np
 import pytest
 
@@ -105,3 +107,24 @@ def test_output_names_without_spaces():
     from emingest.convert import output_names
     assert output_names([["/d/Ceta 290 kx 1142.emd"], ["/d/a b.dm4"], ["/d/a_b.dm4"]]) == \
         ["Ceta_290_kx_1142.nxs", "a_b.nxs", "a_b_2.nxs"]
+
+
+def test_nexus_files_never_have_spaces(tmp_path):
+    from emingest import convert, formats
+    assert formats.nexus_safe_name("Ceta 290 kx 1142.nxs") == "Ceta_290_kx_1142.nxs"
+    assert formats.nexus_safe_name("a  b\tc #1.NXS") == "a_b_c_1.NXS"
+    assert formats.nexus_safe_name("sub folder/x y.nxs") == "sub folder/x_y.nxs"
+    assert formats.nexus_safe_name("x y.dm4") == "x y.dm4"                 # only NeXus files
+    assert formats.safe_folder(" my data / session 1/") == "my_data/session_1"
+    r = convert.convert_group([str(tmp_path / "missing.dm4")], None, str(tmp_path / "my file.nxs"))
+    assert os.path.basename(r["output"]) == "my_file.nxs"                  # a name given by the user
+    assert convert.output_names([["/d/a+b c.dm4"]]) == ["a_b_c.nxs"]
+
+
+def test_existing_nxs_uploaded_without_spaces(tmp_path):
+    from emingest import ingest
+    f = tmp_path / "old run 3.nxs"
+    f.write_bytes(b"x")
+    ds = ingest.build_dataset([{"path": str(f), "name": f.name, "kind": "other"}], {"entry": {}, "project": {},
+                              "sample": {}, "instrument": {}, "users": []}, "s", "tem/s", str(tmp_path / "out"))
+    assert [rel for _l, rel in ds["items"] if rel.endswith(".nxs")] == ["original_data/old_run_3.nxs"]

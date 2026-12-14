@@ -322,8 +322,10 @@ the **complete vendor metadata** as JSON in `/entry/noteID[note1]` (linked to th
 the mapping leaves out is lost); **file values win** over those of the form or eLabFTW -- where they differ (e.g.
 vendor, electron source) the file's value is kept and the difference is listed in a note; the session's nominal
 values never go into the events; the specimen is linked to an event (`eventID/identifier_sample`) only if its
-acquisition time lies within the session. NXem file names contain no spaces (NOMAD's file viewer could not open
-`Ceta 290 kx 1142.nxs`).
+acquisition time lies within the session. **NeXus file names never contain spaces** (NOMAD cannot open such
+files): EMingest replaces blanks -- and characters that break URLs -- by `_`, whether the name comes from a data file
+(`Ceta 290 kx 1142.emd` → `Ceta_290_kx_1142.nxs`), from you (an output name, an existing `.nxs` file you add) or
+from the batch import; folders in the upload get no spaces either.
 
 With the required and recommended fields filled in, the NXem files validate without warnings. Each file is
 converted in its own process, with limits on size and time, so one broken file does not stop the others.

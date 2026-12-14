@@ -100,6 +100,7 @@ def convert_group(files, eln_yaml, output, isolate=True, timeout=None, max_gb=No
     """Convert one group.  Returns dict(inputs, output, status ok|failed|skipped|stopped, message, warnings, log).
     ``stop()`` -> True kills the running conversion (isolate=True) and gives status 'stopped'."""
     files = [str(f) for f in files]
+    output = os.path.join(os.path.dirname(output), formats.nexus_safe_name(os.path.basename(output)))  # no spaces
     res = {"inputs": files, "output": output, "status": "failed", "message": "", "warnings": 0, "log": "",
            "runtime_s": 0.0}
     size = sum(os.path.getsize(f) for f in files if os.path.isfile(f))
@@ -164,7 +165,7 @@ def output_names(groups, suffix=".nxs", rename=None):
     used, out = set(), []
     for g in groups:
         src = (rename or {}).get(g[0]) or g[0]
-        st = re.sub(r"[^\w.+-]+", "_", formats._stem(src)).strip("_") or "data"
+        st = re.sub(r"[^\w.-]+", "_", formats._stem(src)).strip("_") or "data"
         n, k = st + suffix, 2
         while n.lower() in used:
             n, k = f"{st}_{k}{suffix}", k + 1
@@ -210,7 +211,10 @@ def main(argv=None):
     ap.add_argument("--out", required=True)
     ap.add_argument("files", nargs="+")
     a = ap.parse_args(argv)
-    convert_in_process(a.files, a.eln or None, a.out)
+    out = os.path.join(os.path.dirname(a.out), formats.nexus_safe_name(os.path.basename(a.out)))
+    if out != a.out:
+        print(f"tem reader: output renamed to {out} (no spaces in NeXus file names)")
+    convert_in_process(a.files, a.eln or None, out)
     return 0
 
 

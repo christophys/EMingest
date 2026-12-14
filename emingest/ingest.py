@@ -94,7 +94,9 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
     rename = {p: n for p, n in (rename or {}).items() if n}
 
     def new_name(f):
-        return f["name"] if f.get("nomad_path") else rename.get(f["path"]) or f["name"]
+        if f.get("nomad_path"):
+            return f["name"]
+        return formats.nexus_safe_name(rename.get(f["path"]) or f["name"])     # .nxs: never with spaces
 
     def in_upload(f):
         """Path of the data file in the upload ('' if it is not uploaded)."""
@@ -214,8 +216,8 @@ def ingest_session(source, session_id, *, client=None, upload_id=None, zone=ts.D
         if naming is not None:
             from . import naming as nm
             conv_folder = nm.folder_name(meta, naming.get("codes"), naming.get("kb"))
-        folder = folder_template.format(id=session_id, title=safe_name(title),
-                                        convention=conv_folder or safe_name(title)).strip("/")
+        folder = formats.safe_folder(folder_template.format(id=session_id, title=safe_name(title),
+                                                            convention=conv_folder or safe_name(title)))
         res["folder"] = folder
         cb("files", f"session {session_id}: collecting {s['path']}")
         pairs, label = collect_session_files(
@@ -241,8 +243,8 @@ def ingest_session(source, session_id, *, client=None, upload_id=None, zone=ts.D
         if naming is not None:
             from . import naming as nm
             codes, kbn = naming.get("codes"), naming.get("kb")
-            folder = folder_template.format(id=session_id, title=safe_name(title),
-                                            convention=nm.folder_name(meta, codes, kbn)).strip("/")
+            folder = formats.safe_folder(folder_template.format(id=session_id, title=safe_name(title),
+                                                                convention=nm.folder_name(meta, codes, kbn)))
             res["folder"] = folder
             name = folder.split("/")[-1]
             rows = nm.plan([dict(i, kind=i.get("kind_user") or i.get("kind")) for i in infos

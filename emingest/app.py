@@ -1795,8 +1795,8 @@ class App:
             from . import naming
             conv = self.naming_plan(meta)[1]
         name = safe_name(self.w_name.value or conv or alias)
-        folder = self.w_folder.value.strip().strip("/") or (f"{naming.TOP_FOLDER}/{conv}" if conv else
-                                                            f"tem/{safe_name(alias)}")
+        folder = formats.safe_folder(self.w_folder.value.strip().strip("/")) or (
+            f"{naming.TOP_FOLDER}/{conv}" if conv else f"tem/{safe_name(alias)}")
         if ".." in folder.split("/"):
             raise ValueError("invalid folder")
         return name, folder

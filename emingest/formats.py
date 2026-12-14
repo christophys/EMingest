@@ -31,6 +31,26 @@ PYNXTOOLS_EM_SUFFIXES = (".emd", ".msa", ".dm2", ".dm3", ".dm4", ".dm5", ".tiff"
 SIDECAR_SUFFIXES = (".mdoc", ".rawtlt", ".shifts", ".hdr", ".txt", ".xml", ".emi", ".json")
 NION_SUFFIXES = (".npy", ".json")
 NEXUS_SUFFIXES = (".nxs", ".nx", ".nexus")
+
+
+def nexus_safe_name(name):
+    """File name of a NeXus file without spaces: NOMAD cannot open .nxs files whose names contain spaces.  Spaces
+    (and other blanks) become '_', as do characters that break URLs (# ? % & + ; " ' < > \\); a folder part is kept.
+    Other file names are returned unchanged."""
+    d, _sl, base = str(name).replace("\\", "/").rpartition("/")
+    if not base.lower().endswith(NEXUS_SUFFIXES + (".nxs.h5", ".nx5")):
+        return name
+    stem, dot, ext = base.rpartition(".")
+    stem = re.sub(r"[\s#?%&+;\"'<>\\]+", "_", stem).strip("_") or "data"
+    stem = re.sub(r"_{2,}", "_", stem)
+    out = f"{stem}{dot}{ext}"
+    return f"{d}/{out}" if d else out
+
+
+def safe_folder(path):
+    """A folder in the upload without spaces (each part: blanks -> '_')."""
+    parts = [re.sub(r"\s+", "_", x.strip()) for x in str(path or "").replace("\\", "/").split("/")]
+    return "/".join(x for x in parts if x)
 SKIP_NAMES = ("eln_data.yaml", ".archive.yaml", ".archive.json")
 # formats that are (almost) always 4D-STEM / diffraction stacks
 FOURD_SUFFIXES = (".mib", ".blo", ".tvips", ".prz", ".de5")
