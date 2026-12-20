@@ -35,18 +35,23 @@ stand-alone web app.
 
 ![Tab 1: files](docs/screenshots/01_files.png)
 
-![Tab 1: files already in the NOMAD project](docs/screenshots/01_nomad_tree.png)
+The top of tab 1 is the **data source panel**, the same in all NOMAD dashboards of this distribution (EMingest,
+inlineHolo, fit4DSTEM, fitLARBED; module `emingest/datasource.py`, see [below](#the-shared-data-source-panel)):
 
-* **NOMAD project:** choose where everything goes — a **new project** (offered as long as you have fewer open
-  projects than your NOMAD allows; the count is shown) or one of your existing, unpublished uploads.
-* **Upload file(s):** pick as many files as you like; they are transferred in chunks with a progress bar, so
-  multi-GB data sets are no problem.
-* **Already in NOMAD:** the file tree of the chosen project (empty for a new project). Select files or folders
-  and click *process the selected files*: they become files of the data set without being uploaded again (inside
+* **From NOMAD:** by default the NOMAD the dashboard runs in (your NOMAD login is used, no token needed). Any
+  other NOMAD can be chosen (HU Oasis, central NOMAD, test server, or an address). The **API token** entered here
+  is used for that NOMAD — for reading its projects and for uploading — and replaces the login of the GUI once it
+  has expired. It is kept for this session only.
+* **Project:** one of your projects, a **new project** (offered as long as you have fewer open projects than your
+  NOMAD allows), or **another project** by its upload ID. Its files are shown as a tree: select files or folders
+  and click *process the selected files* — they become files of the data set without being uploaded again (inside
   NOMAD they are read where they are). Clicking a folder makes it the **folder of the data set** (where the NXem
-  files and the ELN entry go; clicking an `original_data` folder chooses the folder above it). *create* adds a new
-  folder, and files dropped on the **drop zone** are uploaded straight into the chosen folder (into its
-  `original_data` subfolder if the originals are kept, see tab 4) and added to the data set.
+  files and the ELN entry go; clicking an `original_data` folder chooses the folder above it).
+* **From your computer:** drop files on the drop zone (or click it). Any number of files of any size is
+  transferred in chunks with a progress bar. With *also store them in the NOMAD project* they go straight into the
+  folder of the data set (its `original_data` subfolder if the originals are kept, see tab 4) — type the folder or
+  click one in the tree; otherwise they are kept here until the data set is uploaded in tab 4.
+* *How does this work?* opens the explanations.
 * Every file is opened lazily and classified: **format**, which library **reads** it, the **kind** of data
   (image, diffraction pattern, spectrum, spectrum image, focal series, tilt series, 4D-STEM, …) and its **shape**.
   The kind can be corrected for selected files. Files that no reader understands (notes, PDFs, …) are kept and
@@ -452,3 +457,26 @@ kind and can be installed in the same NOMAD.
 ## License
 
 BSD 3-Clause, see [LICENSE](LICENSE).
+
+## The shared data source panel
+
+`emingest/datasource.py` is the top of tab 1 of all four dashboards (EMingest, inlineHolo, fit4DSTEM,
+fitLARBED), so that users find the same NOMAD connection, project choice, file tree and upload from their
+computer everywhere. It needs only ipywidgets (and ipyvuetify for the chunked transfer); an app uses it like
+
+```python
+from emingest.datasource import DataSource
+
+src = DataSource(what="a focal series", accept=(".dm3", ".nxs"), server_mode=True, work_dir=session_dir,
+                 default_folder="focal_series", open_label="load the selected files",
+                 on_nomad=lambda sel: ...,             # Selection(client, upload_id, paths): read lazily or src.fetch(sel)
+                 on_local=lambda paths, stored: ...,   # transferred files; stored = {path: NOMAD location}
+                 help_html="<p>app-specific notes</p>")
+src.add_action("open as reference", lambda sel: ...)  # more buttons next to the tree
+tab1 = W.VBox([src.box, ...])                          # src.summary(): a status line for other tabs
+# results: src.client, src.url, src.token, src.upload_id, src.ensure_project(), src.upload_results(files, folder)
+```
+
+Inside NOMAD the dashboard page calls `src.use_this_nomad(nomad_token(cookies), api_candidates(headers,
+root_path), public_api_url(headers, root_path))` (functions of the same module).
+

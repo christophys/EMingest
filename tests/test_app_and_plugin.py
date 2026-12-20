@@ -36,9 +36,9 @@ def test_app_local_conversion_and_upload(mock, tem_files, tmp_path):
     assert "missing (required)" in app.w_check.value
     _fill(app, full_meta())
     assert app.get_meta()["sample"]["history"] == "<p>FIB lift-out, 2 kV cleaning</p>"
-    assert app.connect() and app.w_banner.value == "" and "connected to" in app.w_conn_status.value
-    assert app.project.box in app.tabs.children[0].children and app.project.box in app.tabs.children[3].children
-    app.project.w_sel.value = "U1"
+    assert app.connect() and app.w_banner.value == "" and "signed in to" in app.w_conn_status.value
+    assert app.source.box in app.tabs.children[0].children and app.w_nomad_where in app.tabs.children[3].children
+    app.source.w_proj.value = "U1"
     app.w_conv.value = "local"
     app.push()
     assert "✔" in app.w_push_status.value, app.w_push_status.value
@@ -74,10 +74,10 @@ def test_app_elabftw_import_and_action(mock, elab_server, tem_files, tmp_path):
     mock.extra[("GET", "users/me")] = lambda q, b: (200, {"user_id": "u1", "name": "Ada Lovelace"})
     app = App(work_dir=str(tmp_path / "w"), server_mode=True, nomad_url=mock.url, token=TOKEN, in_nomad=True)
     assert app.connect() and app.w_banner.value == "" and "Ada Lovelace" in app.w_conn_status.value
-    assert 'label="Upload file(s)"' in app.w_upload.template
+    assert "Drop files here" in app.source.w_drop.template
     from emingest.nomad_project import NEW
-    assert app.project.w_sel.value == NEW
-    app.project.w_name.value = "STO EELS"
+    assert app.source.w_proj.value == NEW
+    app.source.w_proj_name.value = "STO EELS"
     assert app._user_rows[0]["w"]["name"].value == "Ada Lovelace"
     app.add_local(tem_files)                                    # server mode: not possible
     assert not app.files
@@ -103,7 +103,7 @@ def test_app_elabftw_import_and_action(mock, elab_server, tem_files, tmp_path):
     app.push()
     assert "✔" in app.w_push_status.value, app.w_push_status.value
     new = [u for u in mock.uploads if u != "U1"][0]
-    assert mock.names[new] == "STO EELS" and app.project.w_sel.value == new
+    assert mock.names[new] == "STO EELS" and app.source.w_proj.value == new
     assert {"tem/elab42/original_data/eels.msa", "tem/elab42/original_data/notes.txt",
             "tem/elab42/STO_EELS_session.archive.yaml"} <= set(mock.uploads[new])
     eln = yaml.safe_load(mock.uploads[new]["tem/elab42/STO_EELS_session.archive.yaml"])["data"]
@@ -144,8 +144,10 @@ def test_dashboard_page_session(mock, tmp_path, monkeypatch):
     monkeypatch.setenv("EMINGEST_NOMAD_API", mock.url)
     a = make_app({"Authorization": "Bearer " + TOKEN}, {}, "/nomad-oasis/dashboards/emingest",
                  work_dir=str(tmp_path / "w"))
-    assert a.w_banner.value == "" and a.conn_box.layout.display == "none" and a.project.connected
-    assert a.w_upload is not None and a.in_nomad and a.w_conv.value == "action"
+    from emingest.datasource import THIS
+    assert a.w_banner.value == "" and a.source.w_inst.value == THIS and a.source.signed_in
+    assert "this NOMAD" in a.source.w_inst.options[0][0] and "Ada Lovelace" in a.source.w_conn.value
+    assert a.source.w_drop is not None and a.in_nomad and a.w_conv.value == "action"
     b = make_app({}, {}, "/x/dashboards/emingest", work_dir=str(tmp_path / "w2"))
     assert "Not signed in" in b.w_banner.value
 
@@ -164,9 +166,9 @@ def test_dashboard_internal_api_and_public_links(mock, tmp_path, monkeypatch):
     a = make_app({"Authorization": "Bearer " + TOKEN}, headers, "/backend/dashboards/emingest",
                  work_dir=str(tmp_path / "w"))
     assert a.client.url == mock.url.rstrip("/")
-    assert "oasis.example.org/backend/api/v1" in a.w_conn_status.value and "127.0.0.1" not in a.w_conn_status.value
+    assert "oasis.example.org" in a.w_conn_status.value and "127.0.0.1" not in a.w_conn_status.value
     assert a.client.gui_url("U1") == "https://oasis.example.org/backend/gui/user/uploads/upload/id/U1"
-    assert a.project.public_url == "https://oasis.example.org/backend/api/v1"
+    assert a.source.public_url == "https://oasis.example.org/backend/api/v1"
 
 
 def test_dashboard_server_mounted():
@@ -327,18 +329,19 @@ def test_session_folders_on_data_disk_and_stale_removed(tmp_path, monkeypatch):
 def test_connect_accepts_the_nomad_address(mock, tmp_path):
     """The address of the NOMAD (as in the browser) is enough: its API path is found; text that is no address
     gets a clear message instead of an urllib error."""
-    from emingest.app import api_url_candidates
+    from emingest.datasource import CUSTOM, api_url_candidates
     assert api_url_candidates("https://nomad.physik.hu-berlin.de/")[0] == \
         "https://nomad.physik.hu-berlin.de/backend/api/v1"
     assert "http://localhost:8000/nomad-oasis/api/v1" in api_url_candidates("http://localhost:8000/nomad-oasis/gui/v2/")
     assert api_url_candidates("https://x.org/backend/api/v1/uploads") == ["https://x.org/backend/api/v1"]
     assert api_url_candidates("production") == ["production"]
     app = App(work_dir=str(tmp_path / "w"))
-    app.w_nm_url.value = "custom"
-    app.w_nm_custom.value = "Not signed in to NOMAD: open the dashboard"
-    assert not app.connect() and "enter the address of the NOMAD" in app.w_banner.value
+    app.source.w_inst.value = CUSTOM
+    app.source.w_custom.value = "Not signed in to NOMAD: open the dashboard"
+    assert not app.connect() and "not connected" in app.w_banner.value
     root = mock.url.split("/api/v1")[0]
-    app.w_nm_custom.value, app.w_nm_token.value = root + "/", TOKEN
+    app.source.w_token.value = TOKEN
+    app.source.w_custom.value = root + "/"
     assert app.connect(), app.w_banner.value
     assert app.client.url.endswith("/api/v1")
 
@@ -363,7 +366,7 @@ def test_action_stop_limit_and_retry(mock, tem_files, tmp_path, monkeypatch):
     app.w_force.value = True
     app.w_conv.value = "action"
     app.w_folder.value = "tem/hang"
-    app.project.w_sel.value = "U1"
+    app.source.w_proj.value = "U1"
     app.w_action_limit.value = 0
     import emingest.app as ea
     orig = ea.App._poll_action

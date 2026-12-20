@@ -199,8 +199,7 @@ def test_tree_listing(mock, tem_files):
 def _app(mock, tmp_path, server_mode=False):
     app = App(work_dir=str(tmp_path / "w"), server_mode=server_mode, nomad_url=mock.url, token=TOKEN)
     assert app.connect()
-    app.project.w_sel.value = "U1"
-    app._project_changed()
+    app.source.w_proj.value = "U1"
     return app
 
 
@@ -209,7 +208,7 @@ def test_process_files_already_in_nomad(mock, tem_files, tmp_path):
     originals are not uploaded (option off, conversion here)."""
     _project(mock, tem_files)
     app = _app(mock, tmp_path)
-    assert app.w_tree_box.layout.display == "flex" and "4 file(s)" in app.tree.w_info.value
+    assert "4 file(s)" in app.tree.w_info.value
     app.tree.w_list.value = ("tem/s1/original_data",)
     app.tree.add_selected()
     import time
@@ -242,9 +241,9 @@ def test_process_files_already_in_nomad(mock, tem_files, tmp_path):
     conv = yaml.safe_load(up["tem/s1/STO_session.nxem.archive.yaml"])["data"]["conversions"]
     assert {c["nxem_file"] for c in conv} == {"tem/s1/eels.nxs", "tem/s1/si.nxs"}
     # files of another project are refused
-    app.project.refresh()
+    app.source.refresh()
     mock.uploads["U2"] = {}
-    app.project.refresh(select="U2")
+    app.source.refresh(select="U2")
     app.push()
     assert "another NOMAD project" in app.w_push_status.value
 
@@ -268,14 +267,16 @@ def test_originals_option_and_custom_subfolder(mock, tem_files, tmp_path):
 def test_drop_files_into_a_folder(mock, tem_files, tmp_path):
     pytest.importorskip("ipyvuetify")
     app = _app(mock, tmp_path, server_mode=True)
-    assert app.w_drop is not None and "uploaded into the chosen folder" in app.w_drop.template
-    app.tree.new_folder("tem/new_session")
-    assert app.w_folder.value == "tem/new_session"
+    ds = app.source
+    assert ds.w_drop is not None and "Drop files here" in ds.w_drop.template
+    assert not ds.w_store.value and "until the data set is uploaded" in ds.w_store_note.value
+    ds.w_store.value = True
+    ds.w_folder.value = "tem/new_session"                     # typed (or clicked in the tree)
+    assert app.w_folder.value == "tem/new_session" and "tem/new_session/original_data" in ds.w_store_note.value
     data = open(os.path.join(tem_files, "eels.msa"), "rb").read()
-    app.w_drop.get_files = lambda timeout=0: [{"name": "eels.msa", "size": len(data), "file_obj": io.BytesIO(data)}]
-    app._drop_job([{"name": "eels.msa", "size": len(data)}])
-    assert "✔ 1 file(s) uploaded into tem/new_session/original_data" in app.w_up_progress.value, \
-        app.w_up_progress.value
+    ds.w_drop.get_files = lambda timeout=0: [{"name": "eels.msa", "size": len(data), "file_obj": io.BytesIO(data)}]
+    ds._drop_job([{"name": "eels.msa", "size": len(data)}])
+    assert "✔ 1 file(s) stored in NOMAD: tem/new_session/original_data" in ds.w_progress.value, ds.w_progress.value
     assert mock.uploads["U1"]["tem/new_session/original_data/eels.msa"] == data
     assert app.tree.folder == "tem/new_session" and "tem/new_session/original_data/eels.msa" in app.tree.entries
     assert app.wait_inspected() and app.files["eels.msa"]["nomad_path"] == "tem/new_session/original_data/eels.msa"

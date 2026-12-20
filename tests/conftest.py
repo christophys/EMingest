@@ -91,3 +91,10 @@ def full_meta():
                            type="tem", emitter_type="Schottky field emitter", detectors="HAADF, K3")
     m["users"] = [{"name": "Ada Lovelace", "orcid": "0000-0002-1825-0097", "affiliation": "Lab"}]
     return m
+
+
+@pytest.fixture(autouse=True)
+def synchronous_panel(monkeypatch):
+    """The data source panel runs its callbacks in the calling thread (deterministic tests)."""
+    from emingest import datasource
+    monkeypatch.setattr(datasource.DataSource, "synchronous", True)

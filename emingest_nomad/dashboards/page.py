@@ -10,83 +10,23 @@ import os
 import shutil
 import tempfile
 import time
-import urllib.parse
 
 import solara
 
 from emingest.app import App
-from emingest.nomad import NomadClient, NomadError
-
-
-def nomad_token(cookies):
-    raw = (cookies or {}).get("Authorization") or ""
-    if isinstance(raw, (list, tuple)):
-        raw = raw[0] if raw else ""
-    tok = urllib.parse.unquote(str(raw)).strip()
-    return tok[7:].strip() if tok.lower().startswith("bearer ") else tok
-
-
-def _h(headers, key):
-    v = (headers or {}).get(key) or (headers or {}).get(key.lower())
-    return (v[0] if isinstance(v, (list, tuple)) and v else v) or ""
-
-
-def public_api_url(headers, root_path):
-    """The API URL of this NOMAD as the browser sees it (for links), from the request headers."""
-    base = (root_path or "").split("/dashboards/")[0].rstrip("/")
-    host = _h(headers, "x-forwarded-host") or _h(headers, "host")
-    proto = _h(headers, "x-forwarded-proto") or "http"
-    if not host:
-        return None
-    return f"{proto.split(',')[0].strip()}://{host.split(',')[0].strip()}{base}/api/v1"
-
-
-def api_candidates(headers, root_path):
-    """API URLs to try, in this order: ``EMINGEST_NOMAD_API``; the NOMAD app inside its container
-    (``EMINGEST_INTERNAL_API``, default ``http://localhost:8000<base>/api/v1``) - transfers then do not pass
-    proxies in front of the server, with their limits on the request size; the public URL; the configuration."""
-    out = []
-    env = os.environ.get("EMINGEST_NOMAD_API")
-    if env:
-        out.append(env.rstrip("/"))
-    base = (root_path or "").split("/dashboards/")[0].rstrip("/")
-    internal = os.environ.get("EMINGEST_INTERNAL_API", f"http://localhost:8000{base}/api/v1")
-    if internal:
-        out.append(internal.rstrip("/"))
-    public = public_api_url(headers, root_path)
-    if public:
-        out.append(public)
-    try:
-        from nomad.config import config
-        out.append(config.api_url(ssl=False, api_host="localhost").rstrip("/") + "/v1")
-        out.append(config.api_url().rstrip("/") + "/v1")
-    except Exception:  # noqa: BLE001
-        pass
-    return list(dict.fromkeys(out))
+from emingest.datasource import api_candidates, nomad_token, public_api_url  # noqa: F401  (also used by tests)
 
 
 def connect(app, token, candidates, public_url=None):
+    """Tab 1 of the app: "this NOMAD" with the login of the NOMAD GUI."""
+    ok = app.source.use_this_nomad(token, candidates, public_url)
     if not token:
         app.w_banner.value = ("<small>Not signed in to NOMAD: open the dashboard from the NOMAD GUI at the same "
                               "address you signed in with (e.g. localhost and 127.0.0.1 count as different), or "
-                              "connect with an API token in tab 4.</small>")
-        return False
-    err = ""
-    for url in candidates:
-        try:
-            NomadClient(url, token, timeout=10).me()
-        except NomadError as e:
-            err = str(e)
-            continue
-        app.w_nm_url.value = "custom"
-        app.w_nm_custom.value = url
-        app.w_nm_token.value = token
-        if app.connect(public_url=public_url):
-            app.conn_box.layout.display = "none"      # the login of the NOMAD GUI is used
-            return True
-    app.w_banner.value = f"<small style='color:#b26a00'>NOMAD API not reachable from the app: {err}</small>"
-    return False
-
+                              "enter an API token in tab 1.</small>")
+    elif not ok:
+        app.w_banner.value = app.source.w_conn.value
+    return ok and bool(token)
 
 
 STALE_HOURS = float(os.environ.get("DASHBOARD_SESSION_MAX_AGE_H", "24"))

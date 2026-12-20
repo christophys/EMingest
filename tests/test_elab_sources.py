@@ -327,7 +327,7 @@ def test_app_eln_session_and_batch(eln, acq, mock, tmp_path, monkeypatch):
     assert "unverified" in app.files["late.msa"]["note"] and "area1_image.tif" in app.files
     # the .eln file itself is not uploaded as data
     app.w_conv.value = "none"
-    app.project.w_sel.value = "U1"
+    app.source.w_proj.value = "U1"
     app.push()
     assert "✔" in app.w_push_status.value, app.w_push_status.value
     assert not any(k.endswith("team.eln") for k in mock.uploads["U1"])
@@ -335,13 +335,13 @@ def test_app_eln_session_and_batch(eln, acq, mock, tmp_path, monkeypatch):
     app.w_b_all.value = True
     app._batch(dry_run=True)
     assert "1 of 1 session(s) checked" in app.w_b_status.value and "#42" in app.w_b_table.value
-    app.project.w_sel.value = NEW
-    app.project.w_name.value = "sessions batch"
+    app.source.w_proj.value = NEW
+    app.source.w_proj_name.value = "sessions batch"
     app._batch()
     assert "1 of 1 session(s) ingested" in app.w_b_status.value, app.w_b_status.value + app.w_b_table.value
     new = [u for u, n in mock.names.items() if n == "sessions batch"][0]
     assert any(k.startswith("tem/session_42_") and k.endswith("late.msa") for k in mock.uploads[new])
-    assert app.project.w_sel.value == new
+    assert app.source.w_proj.value == new
     json.dumps(app.get_meta())
 
 
@@ -351,8 +351,7 @@ def test_app_eln_file_already_in_nomad(eln, mock, tmp_path):
     mock.uploads["U1"]["original ELN/team.eln"] = open(eln, "rb").read()
     app = App(work_dir=str(tmp_path / "w"), server_mode=True, nomad_url=mock.url, token=TOKEN, in_nomad=True)
     assert app.connect()
-    app.project.w_sel.value = "U1"
-    app._project_changed()
+    app.source.w_proj.value = "U1"
     app.w_el_src.value = "eln"
     assert ("in NOMAD: original ELN/team.eln", NOMAD_ELN + "original ELN/team.eln") in app.w_eln_tab1.options
     app.w_eln_tab1.value = NOMAD_ELN + "original ELN/team.eln"

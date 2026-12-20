@@ -66,7 +66,8 @@ def tree_rows(entries):
 class UploadTree:
     """See module docstring.  ``drop``: a file-input widget (chunked transfer) used as drop zone, or None."""
 
-    def __init__(self, on_add=None, on_folder=None, drop=None, rows=12):
+    def __init__(self, on_add=None, on_folder=None, drop=None, rows=12, add_label="process the selected files",
+                 add_tooltip=None, compact=False, width="560px"):
         self.client = None
         self.upload_id = None
         self.entries = {}
@@ -74,10 +75,13 @@ class UploadTree:
         self.folder = ""
         self._quiet = False
         self.on_load = None              # called after the project was read
+        self.mark = "   ◀ data set"          # after the chosen folder
+        self.new_text = ("new project: no files yet — create a folder and drop files into it, or upload them with "
+                         "the data set (tab 4)")
         self.on_add = on_add
         self.on_folder = on_folder
         self.drop = drop
-        self.w_list = W.SelectMultiple(options=[], rows=rows, layout=W.Layout(width="560px"))
+        self.w_list = W.SelectMultiple(options=[], rows=rows, layout=W.Layout(width=width))
         self.w_list.add_class("emingest-tree")
         self.w_list.observe(self._clicked, names="value")
         self.w_folder = W.HTML()
@@ -85,18 +89,20 @@ class UploadTree:
         self.b_new = W.Button(description="create", icon="folder", layout=W.Layout(width="90px"),
                               tooltip="new folder in the chosen folder (created in NOMAD with the first files)")
         self.b_new.on_click(lambda _: self.new_folder(self.w_new.value))
-        self.b_add = W.Button(description="process the selected files", icon="plus", button_style="info",
+        self.b_add = W.Button(description=add_label, icon="plus", button_style="info",
                               layout=W.Layout(width="230px"),
-                              tooltip="add the selected files (and all files of selected folders) to the files of "
-                                      "this data set; they are not uploaded again")
+                              tooltip=add_tooltip or "add the selected files (and all files of selected folders) to "
+                                                     "the files of this data set; they are not uploaded again")
         self.b_add.on_click(lambda _: self.add_selected())
         self.b_refresh = W.Button(icon="refresh", tooltip="read the files of the project again",
                                   layout=W.Layout(width="40px"))
         self.b_refresh.on_click(lambda _: self.load(self.client, self.upload_id))
         self.w_info = W.HTML()
         style = W.HTML("<style>.emingest-tree select{font-family:monospace;font-size:12px}</style>")
-        parts = [style, W.HBox([self.w_list, W.VBox([self.b_add, self.b_refresh])]),
-                 W.HBox([self.w_folder]), W.HBox([self.w_new, self.b_new])]
+        self.w_buttons = W.VBox([self.b_add, self.b_refresh])        # more buttons can be added by the caller
+        parts = [style, W.HBox([self.w_list, self.w_buttons])]
+        if not compact:                          # compact: folder line and new folder are shown by the caller
+            parts += [W.HBox([self.w_folder]), W.HBox([self.w_new, self.b_new])]
         if drop is not None:
             self.w_drop_lbl = W.HTML()
             parts.append(W.HBox([W.Box([drop], layout=W.Layout(width="560px")), self.w_drop_lbl]))
@@ -120,8 +126,7 @@ class UploadTree:
                 return False
         self.virtual = {v for v in self.virtual if v not in self.entries}
         n = sum(1 for f, _s in self.entries.values() if f)
-        self.w_info.value = ("<small>new project: no files yet — create a folder and drop files into it, or upload "
-                             "them with the data set (tab 4)</small>" if not upload_id else
+        self.w_info.value = (f"<small>{self.new_text}</small>" if not upload_id else
                              f"<small>{n} file(s) in the project" + (" (list cut at 5000 entries)" if cut else "")
                              + "</small>")
         self.render()
@@ -143,7 +148,7 @@ class UploadTree:
         keep = [v for v in self.w_list.value if v in ent]
         self._quiet = True                       # no clicks while the list is rebuilt
         try:
-            self.w_list.options = [(lbl + ("   ◀ data set" if p == self.folder and p else ""), p) for p, lbl in rows]
+            self.w_list.options = [(lbl + (self.mark if p == self.folder and p else ""), p) for p, lbl in rows]
             self.w_list.value = tuple(keep)
         finally:
             self._quiet = False

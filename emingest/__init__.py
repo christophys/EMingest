@@ -19,6 +19,7 @@ convert    conversion to NXem with pynxtools (reader ``em`` of pynxtools-em, gen
 nx_reader  the pynxtools reader ``tem`` (pynxtools-em + rosettasciio fallback + instrument / sample metadata)
 eln        NOMAD ELN, conversion and workflow archives
 nomad      NOMAD API client (uploads, streamed file transfer, actions)
+datasource the data source panel shared by the NOMAD dashboards (tab 1: NOMAD, project, files)
 app        the GUI (Jupyter / Voila / Solara / NOMAD dashboard)
 """
-__version__ = "0.7.1"
+__version__ = "0.8.0"

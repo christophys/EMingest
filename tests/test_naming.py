@@ -81,7 +81,7 @@ def test_upload_with_convention_and_readmes(mock, tem_files, tmp_path):
     app.w_conv.value = "local"
     app.w_schema.value = True
     app.w_force.value = True
-    app.project.w_sel.value = "U1"
+    app.source.w_proj.value = "U1"
     mock.uploads["U1"]["EM/A01_CK_TEM_SrTiO3_20261120/original_data/README.md"] = b"mine"   # exists: kept
     app.push()
     up = mock.uploads["U1"]

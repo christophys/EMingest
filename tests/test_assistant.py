@@ -77,7 +77,7 @@ def test_dialog_fills_metadata_and_uploads(mock, llm, tem_files, tmp_path, monke
     assert out[-1]["choices"][0][1] == "__new__" and any(v == "U1" for _l, v in out[-1]["choices"])
     ch.choose("__new__")
     ch.say("BTO on STO interface")                                   # name of the new project
-    assert app.project.w_name.value == "BTO on STO interface"
+    assert app.source.w_proj_name.value == "BTO on STO interface"
     app.add_local(os.path.join(tem_files, "eels.msa"))
     app.wait_inspected()
     ch.choose(assistant.YES)                                         # files are there
@@ -133,7 +133,7 @@ def test_dialog_without_language_model(mock, tmp_path):
     ch = app.chat
     ch.start()
     ch.choose("U1")
-    assert app.project.w_sel.value == "U1" and ch.step == "files"
+    assert app.source.w_proj.value == "U1" and ch.step == "files"
     ch.step = "composition"
     ch.say("SrTiO3")                                                 # a formula is recognised without the model
     assert app.get_meta()["sample"]["chemical_formula"] == "SrTiO3" and ch.llm_ok is False
