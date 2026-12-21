@@ -54,7 +54,7 @@ class MockNomad:
                     code, obj = mock.extra[key](q, self.rfile.read(n) if n else b"")
                     return self._send(code, obj)
                 if parts == ["users", "me"] and method == "GET":
-                    return self._send(200, {"user_id": "u0", "name": "Test User"})
+                    return self._send(200, getattr(mock, "me", None) or {"user_id": "u0", "name": "Test User"})
                 if parts == ["uploads"] and method == "GET":
                     return self._send(200, {"data": [{"upload_id": k, "upload_name": mock.names.get(k, ""),
                                                       "published": k in mock.published} for k in mock.uploads]})

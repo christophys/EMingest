@@ -78,6 +78,9 @@ def safe_name(s, default="tem"):
     return s[:60] or default
 
 
+MANUAL_URL = "https://github.com/christophys/EMingest/blob/main/docs/EMingest_manual.pdf"
+
+
 class App:
     def __init__(self, work_dir=None, server_mode=False, nomad_url="production", token="", elab_url="",
                  in_nomad=False, cookies=None):
@@ -113,7 +116,8 @@ class App:
     # ================================================================== UI
     def _build(self, nomad_url, token):
         hdr = W.HTML(f"<h3 style='margin:4px 0'>TEM data &rarr; NOMAD <small style='color:#777'>EMingest "
-                     f"{__version__}</small></h3><small>Add files (tab 1), describe them (tab 2, or import from "
+                     f"{__version__}</small> <small style='font-weight:normal;font-size:13px'><a href='{MANUAL_URL}' "
+                     f"target='_blank' rel='noopener'>&#128214; User manual (PDF)</a></small></h3><small>Add files (tab 1), describe them (tab 2, or import from "
                      f"elabFTW in tab 3) and upload them to NOMAD (tab 4) &mdash; or let the chatbot (tab 5) "
                      f"guide you.</small>")
         self.w_log = W.Output(layout=_L(max_height="160px", overflow="auto", border="1px solid #eee"))

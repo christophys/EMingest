@@ -27,7 +27,8 @@ class EMIngestDashboardEntryPoint(DashboardEntryPoint):
 
 emingest_dashboard = EMIngestDashboardEntryPoint(
     name="TEM data upload",
-    description="Upload TEM data of any kind (images, diffraction, spectra, focal / tilt series, 4D-STEM, spectrum "
+    description="Manual (PDF): https://github.com/christophys/EMingest/blob/main/docs/EMingest_manual.pdf — "
+                "Upload TEM data of any kind (images, diffraction, spectra, focal / tilt series, 4D-STEM, spectrum "
                 "images) in the formats of rosettasciio and pynxtools-em, with the NXem metadata, a rich-text "
                 "description and the sample history; import from elabFTW; conversion to NXem.",
     id_url_safe="emingest",

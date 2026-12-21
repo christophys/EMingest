@@ -1,5 +1,7 @@
 # EMingest
 
+**User manual:** [EMingest manual (PDF)](docs/EMingest_manual.pdf) · [PowerPoint](docs/EMingest_manual.pptx) — step by step with screenshots, including local installation and NOMAD API tokens.
+
 **Bring electron microscopy data of any kind and format into [NOMAD](https://nomad-lab.eu) — with the metadata
 that makes it findable and reusable.**
 
