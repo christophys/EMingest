@@ -20,6 +20,9 @@ nx_reader  the pynxtools reader ``tem`` (pynxtools-em + rosettasciio fallback + 
 eln        NOMAD ELN, conversion and workflow archives
 nomad      NOMAD API client (uploads, streamed file transfer, actions)
 datasource the data source panel shared by the NOMAD dashboards (tab 1: NOMAD, project, files)
+target     where the results go: NOMAD (same or another), folder, names, README, authors (shared)
+hpc        where a job runs: SLURM cluster over SSH (hpc_ssh) or a Galaxy server (galaxy) (shared)
+browserstore settings remembered in the browser (cookies; never tokens)
 app        the GUI (Jupyter / Voila / Solara / NOMAD dashboard)
 """
-__version__ = "0.8.0"
+__version__ = "0.9.0"

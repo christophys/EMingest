@@ -80,7 +80,9 @@ def safe_name(s, default="tem"):
 
 class App:
     def __init__(self, work_dir=None, server_mode=False, nomad_url="production", token="", elab_url="",
-                 in_nomad=False):
+                 in_nomad=False, cookies=None):
+        from .browserstore import BrowserStore
+        self.store = BrowserStore(cookies)     # settings remembered in the browser (never tokens)
         self.server_mode = server_mode
         self.in_nomad = in_nomad
         self.work_dir = os.path.abspath(work_dir or tempfile.mkdtemp(prefix="emingest_"))
@@ -99,6 +101,11 @@ class App:
         self._build(nomad_url, token)
 
     @property
+    def out(self):
+        """The NOMAD client of the results block (tab 4: the NOMAD of tab 1, or another one), or None."""
+        return self.target.client if getattr(self, "target", None) is not None else None
+
+    @property
     def client(self):
         """The connected NOMAD client of the data source panel (tab 1), or None."""
         return self.source.client if getattr(self, "source", None) is not None else None
@@ -110,7 +117,9 @@ class App:
                      f"elabFTW in tab 3) and upload them to NOMAD (tab 4) &mdash; or let the chatbot (tab 5) "
                      f"guide you.</small>")
         self.w_log = W.Output(layout=_L(max_height="160px", overflow="auto", border="1px solid #eee"))
-        self.tabs = W.Tab(children=[self._files_tab(), self._meta_tab(), self._elab_tab(),
+        tab1 = self._files_tab()
+        self._target_block()                         # authors are needed by tab 2 already
+        self.tabs = W.Tab(children=[tab1, self._meta_tab(), self._elab_tab(),
                                     self._nomad_tab(nomad_url, token), self._chat_tab()])
         for i, t in enumerate(["1 · Files", "2 · Metadata", "3 · elabFTW import", "4 · To NOMAD", "5 · Chatbot"]):
             self.tabs.set_title(i, t)
@@ -121,6 +130,17 @@ class App:
     def log(self, msg):
         with self.w_log:
             print(time.strftime("%H:%M:%S"), msg)
+
+    def _target_block(self):
+        """Where the data set goes (tab 4): the results block shared by the dashboards (emingest.target)."""
+        from .target import ResultTarget
+        self.target = ResultTarget(
+            self.source, store=self.store, app="emingest", what="data set and its conversion",
+            work_dir=self.work_dir, naming_default=os.environ.get("EMINGEST_NAMING", "on") != "off",
+            show_codes=("proj", "nameabr", "exp", "sample", "version"),
+            folder_hint="folder in the project (default: EM/<PROJ>_<NAMEABR>_<EXP>_<SAMPLE>_<date>)",
+            base_hint="base name of the ELN files (default: from the title)", on_change=self._refresh_check,
+            preview=False)                           # the names of the data set: "Preview names" (tab 4)
 
     # ------------------------------------------------------------------ tab 1: files
     def _files_tab(self):
@@ -423,14 +443,10 @@ class App:
             blocks.append(W.VBox(rows, layout=_L(margin="0 0 8px 0")))
         self.w_tags = W.Text(placeholder="comma-separated", layout=_L(width="330px"))
         blocks.insert(2, W.HBox([W.HTML(f"{MARK[md.OPTIONAL]} Tags", layout=_L(width="170px")), self.w_tags]))
-        # users
-        self.w_users = W.VBox([])
-        b_add = W.Button(description="add user", icon="user-plus", layout=_L(width="120px"))
-        b_add.on_click(lambda _: self._add_user_row({}))
-        self._user_rows = []
-        self._add_user_row({})
-        users = W.VBox([W.HTML("<b style='font-size:14px'>Users</b> <small>(NXem /ENTRY/userID: name, "
-                               "affiliation, ORCID ...)</small>"), self.w_users, b_add])
+        # users: the authors of the results block (tab 4), shared by the dashboards
+        self.w_users = self.target.authors.w_rows
+        users = W.HTML("<b style='font-size:14px'>Users</b> <small>(NXem /ENTRY/userID: name, affiliation, ORCID, "
+                       "e-mail): entered in tab 4 under <i>Authors</i></small>")
         # rich text
         self.rte = {}
         rich = []
@@ -626,118 +642,24 @@ class App:
                     else getattr(it, "name", "file"))
             self._template_from_bytes(bytes(content), name or "file")
 
-    def _add_user_row(self, u):
-        ws = {k: W.Text(value=str(u.get(k) or ""), placeholder=lbl, layout=_L(width=wd))
-              for (k, lbl, _lv), wd in zip(md.USER_FIELDS[:5], ("210px", "210px", "190px", "190px", "110px"))}
-        for w in ws.values():
-            w.observe(lambda _ch: self._refresh_check(), names="value")
-        rm = W.Button(icon="times", tooltip="remove", layout=_L(width="36px"))
-        b_find = W.Button(icon="user", tooltip="link to a user of this NOMAD (the person then appears under "
-                                                "'Authors' of the entries with their account)",
-                          layout=_L(width="36px"))
-        w_link = W.HTML(layout=_L(width="150px"))
-        w_pick = W.Dropdown(options=[], layout=_L(width="240px", display="none"))
-        row = W.VBox([W.HBox(list(ws.values()) + [b_find, w_link, rm]), w_pick])
-        entry = {"row": row, "w": ws, "link": w_link, "pick": w_pick,
-                 "extra": {k: u.get(k) for k, _l, _v in md.USER_FIELDS[5:] if u.get(k)}}
-        for k in ("nomad_user_id", "source_operator"):          # kept when the name etc. are edited
-            if u.get(k):
-                entry["extra"][k] = str(u[k])
-        self._user_rows.append(entry)
-        self._show_link(entry)
+    # ------------------------------------------------------------------ users = authors of the results (tab 4)
+    @property
+    def _user_rows(self):
+        return self.target.authors.rows
 
-        def remove(_):
-            if entry in self._user_rows:
-                self._user_rows.remove(entry)
-            self.w_users.children = [e["row"] for e in self._user_rows]
-            self._refresh_check()
-        rm.on_click(remove)
-        b_find.on_click(lambda _: self._find_user(entry))
-        w_pick.observe(lambda ch: self._pick_user(entry, ch["new"]), names="value")
-        self.w_users.children = [e["row"] for e in self._user_rows]
+    def _add_user_row(self, u):
+        return self.target.authors.add(u)
 
     def _show_link(self, entry, note=""):
-        uid = entry["extra"].get("nomad_user_id")
-        entry["link"].value = (f"<small style='color:#2e7d32' title='NOMAD user {html.escape(uid)}'>✔ NOMAD user"
-                               f"</small>" if uid else f"<small style='color:#999'>{html.escape(note)}</small>")
-
-    def _search_users(self, name):
-        """Users of the connected NOMAD whose name starts like the last (or first) name in ``name``."""
-        first, last = md.split_name(name)
-        found = {}
-        for q in [x for x in (last, first.split(" ")[0] if first else "") if x and len(x) >= 2]:
-            for d in self.client.search_users(q):
-                if d.get("user_id"):
-                    found[d["user_id"]] = d
-            if found:
-                break
-        return list(found.values())
+        self.target.authors.show_link(entry, note)
 
     def _find_user(self, entry):
-        name = entry["w"]["name"].value.strip()
-        if not self.client:
-            self._show_link(entry, "connect in tab 4 first")
-            return
-        if not name:
-            self._show_link(entry, "enter the name first")
-            return
-        try:
-            found = self._search_users(name)
-        except NomadError as e:
-            self._show_link(entry, f"search failed: {e}")
-            return
-        if not found:
-            entry["extra"].pop("nomad_user_id", None)
-            entry["pick"].layout.display = "none"
-            self._show_link(entry, "not a user of this NOMAD")
-            return
-        def label(d):
-            full = " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x) or d.get("name") or d["user_id"]
-            return full + (f" · {d['affiliation']}" if d.get("affiliation") else "")
-        opts = [("— not linked —", "")] + [(label(d), d["user_id"]) for d in found]
-        entry["_found"] = {d["user_id"]: d for d in found}
-        entry["pick"].options = opts
-        entry["pick"].value = entry["extra"].get("nomad_user_id") if entry["extra"].get("nomad_user_id") in \
-            entry["_found"] else ""
-        entry["pick"].layout.display = "flex"
-        self._show_link(entry, f"{len(found)} user(s) found: choose")
-
-    def _pick_user(self, entry, uid):
-        if uid:
-            d = (entry.get("_found") or {}).get(uid) or {}
-            entry["extra"]["nomad_user_id"] = uid
-            full = " ".join(x for x in (d.get("first_name"), d.get("last_name")) if x)
-            if full and not entry["w"]["name"].value.strip():
-                entry["w"]["name"].value = full
-            if d.get("affiliation") and not entry["w"]["affiliation"].value.strip():
-                entry["w"]["affiliation"].value = d["affiliation"]
-            entry["pick"].layout.display = "none"
-        else:
-            entry["extra"].pop("nomad_user_id", None)
-        self._show_link(entry)
+        self.target.authors.find(entry)
 
     def link_users(self):
-        """Link the users of tab 2 that are not linked yet to the user of this NOMAD with exactly that name (if
+        """Link the authors not linked yet to the user of the NOMAD of the results with exactly that name (if
         there is exactly one).  Returns the number of new links."""
-        if not self.client:
-            return 0
-        n = 0
-        for e in self._user_rows:
-            name = e["w"]["name"].value.strip()
-            if not name or e["extra"].get("nomad_user_id"):
-                continue
-            f, la = md.split_name(name)
-            want, alt = " ".join(f"{f} {la}".lower().split()), " ".join(f"{la} {f}".lower().split())
-            try:
-                hits = [d for d in self._search_users(name) if " ".join(
-                    f"{d.get('first_name') or ''} {d.get('last_name') or ''}".lower().split()) in (want, alt)]
-            except NomadError:
-                continue
-            if len(hits) == 1:
-                e["extra"]["nomad_user_id"] = hits[0]["user_id"]
-                self._show_link(e)
-                n += 1
-        return n
+        return self.target.authors.link_all()
 
     def get_meta(self):
         m = md.empty()
@@ -749,13 +671,7 @@ class App:
         for (sec, key), w in self.rte.items():
             v = w.value or ""
             m[sec][key] = richtext.sanitize(v if "<" in v else richtext.from_text(v))
-        m["users"] = []
-        for e in self._user_rows:
-            u = {k: w.value.strip() for k, w in e["w"].items() if w.value.strip()}
-            u.update(e["extra"])
-            if u:
-                m["users"].append(u)
-        m["users"] = m["users"] or [{}]
+        m["users"] = self.target.authors.users() or [{}]
         m["tags"] = [t.strip() for t in self.w_tags.value.split(",") if t.strip()]
         m["source"] = dict(getattr(self, "_source", {}) or {})
         if getattr(self, "_components", None):
@@ -778,9 +694,7 @@ class App:
             v = (m.get(sec) or {}).get(key)
             if v is not None:
                 w.value = v if not isinstance(w, W.Textarea) else richtext.to_text(v)
-        self._user_rows = []
-        for u in m.get("users") or [{}]:
-            self._add_user_row(u)
+        self.target.authors.set_users(m.get("users") or [{}])
         self.w_tags.value = ", ".join(m.get("tags") or [])
         self._source = dict(m.get("source") or {})
         if "components" in (m.get("sample") or {}):
@@ -1194,11 +1108,13 @@ class App:
                 raise ValueError("give session IDs (e.g. 12, 15-18)")
             client, uid = None, None
             if not dry_run:
-                if not self.client and not self.connect():
-                    raise ValueError("not connected to NOMAD (tab 4)")
-                client = self.client
+                if not self.target.other and not self.client and not self.connect():
+                    raise ValueError("not connected to NOMAD (tab 1)")
+                if not self.target.signed_in:
+                    raise ValueError("not signed in to the NOMAD of the results (tab 4)")
+                client = self.out                    # the NOMAD of the results (tab 4)
                 try:
-                    uid = self.source.ensure_project(f"TEM sessions {time.strftime('%Y-%m-%d')}")
+                    uid = self.target.ensure_project(f"TEM sessions {time.strftime('%Y-%m-%d')}")
                 except NomadError as e:
                     raise ValueError(str(e)) from None
             for k, sid in enumerate(ids):
@@ -1463,41 +1379,24 @@ class App:
 
     def _nomad_tab(self, nomad_url, token):
         self.w_banner = W.HTML()
-        self.w_nomad_where = self.source.summary()           # NOMAD and project are chosen in tab 1
         self.w_conn_status = self.source.w_conn
-        self.w_folder = W.Text(placeholder="folder in the upload (default: EM/<PROJ>_<NAMEABR>_<EXP>_<SAMPLE>_<date>)", layout=_L(width="420px"))
-        self.w_name = W.Text(placeholder="base name of the ELN files (default: from the title)",
-                             layout=_L(width="420px"))
+        t = self.target
+        self.w_folder, self.w_name = t.w_folder, t.w_base
         self.w_folder.observe(lambda ch: self._folder_tab4(ch["new"]), names="value")
         self.w_orig = W.Checkbox(value=True, indent=False, description="also upload the original data, into the "
                                                                        "subfolder", layout=_L(width="auto"),
                                  style={"description_width": "initial"})
         self.w_orig_name = W.Text(value=ORIGINALS, placeholder=ORIGINALS, layout=_L(width="180px"))
         self.w_orig_note = W.HTML()
-        # file naming convention (emingest.naming) and README files
-        self.w_naming = W.Checkbox(value=os.environ.get("EMINGEST_NAMING", "on") != "off", indent=False,
-                                   layout=_L(width="auto"), style={"description_width": "initial"},
-                                   description="name folder and files after the file naming convention")
-        self.w_readme = W.Checkbox(value=True, indent=False, layout=_L(width="auto"),
-                                   style={"description_width": "initial"},
-                                   description="write README.md files (only where the folder has none yet)")
-        self.w_nc = {k: W.Text(placeholder=k.upper(), layout=_L(width=w), description=d,
-                               style={"description_width": "initial"})
-                     for k, d, w in (("proj", "PROJ", "130px"), ("nameabr", "NAMEABR", "150px"),
-                                     ("exp", "EXP", "120px"), ("sample", "SAMPLE", "200px"),
-                                     ("version", "version", "150px"))}
-        self.w_nc["proj"].tooltip = "project code, e.g. A01 (CRC 1772) or your group's code"
-        self.w_nc["nameabr"].tooltip = "initials of the data creator"
-        self.w_nc["sample"].tooltip = "short sample code (letters, digits, dashes; at most 12)"
-        self.w_nc["version"].tooltip = "version or processing stage (empty: raw data)"
+        # file naming convention (emingest.naming) and README files: the widgets of the results block
+        self.w_naming, self.w_readme = t.w_naming, t.w_readme
+        self.w_nc = {k: w for k, w in t.w_nc.items() if k != "meas"}       # MEAS: from each file
         b_names = W.Button(description="Preview names", icon="eye", layout=_L(width="150px"))
         b_names.on_click(lambda _: threading.Thread(target=self.preview_names, daemon=True).start())
-        self.w_names = W.HTML()
-        self.naming_box = W.VBox([W.HBox([self.w_naming, b_names]),
-                                  W.HBox(list(self.w_nc.values())), self.w_readme, self.w_names])
+        self.w_names = t.w_names                     # the preview of all names of the data set
         self.w_coauthors = W.Checkbox(value=True, indent=False, style={"description_width": "initial"},
                                       layout=_L(width="auto"),
-                                      description="also make the users with a NOMAD account (tab 2) co-authors of "
+                                      description="also make the authors with a NOMAD account co-authors of "
                                                   "the project, so that they can add and edit metadata")
         self.w_schema = W.Checkbox(value=self.in_nomad, indent=False, style={"description_width": "initial"},
                                    description="ELN with the emingest schema (needs the plugin on that NOMAD; "
@@ -1535,12 +1434,11 @@ class App:
         self.steps = StepProgress(self.w_steps)
         self.w_result = W.HTML()
         lab = lambda t: W.HTML(t, layout=_L(width="150px"))  # noqa: E731
-        ui = W.VBox([self.w_nomad_where,
-                     W.HBox([lab("folder"), self.w_folder]), W.HBox([lab("name"), self.w_name]),
-                     W.HBox([lab("original data"), self.w_orig, self.w_orig_name, self.w_orig_note]),
-                     W.HBox([lab("file names"), self.naming_box]),
-                     W.HBox([lab("ELN"), self.w_schema]),
-                     W.HBox([lab("authors"), self.w_coauthors]),
+        t.w_extra.children = [W.HBox([lab(""), b_names]),
+                              W.HBox([lab("<b>original data</b>"), self.w_orig, self.w_orig_name, self.w_orig_note]),
+                              W.HBox([lab("<b>ELN</b>"), self.w_schema]),
+                              W.HBox([lab("<b>co-authors</b>"), self.w_coauthors])]
+        ui = W.VBox([t.box,
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
                      W.HBox([lab(""), W.HTML("<small>if the NOMAD worker needs longer than</small>"),
@@ -1590,15 +1488,6 @@ class App:
         me = self.source.me or {}
         self._me = dict(me)
         self.w_banner.value = ""                     # no line above the title once signed in
-        name = me.get("name") or me.get("username") or ""
-        rows = getattr(self, "_user_rows", [])
-        if len(rows) == 1 and not any(w.value for w in rows[0]["w"].values()) and name:
-            rows[0]["w"]["name"].value = str(name)
-            if me.get("affiliation"):
-                rows[0]["w"]["affiliation"].value = str(me["affiliation"])
-            if me.get("user_id"):
-                rows[0]["extra"]["nomad_user_id"] = str(me["user_id"])
-                self._show_link(rows[0])
         if hasattr(self, "w_tpl_sel"):
             self._refresh_templates()
 
@@ -1697,6 +1586,8 @@ class App:
                                         f"{n}: {html.escape(nm)}</span>" if nm else
                                         "<span style='color:#1565c0'>NXem conversion done</span>")
         files = [dict(f, kind=self.kind(f)) for f in fl if not f["name"].lower().endswith(".eln")]
+        if getattr(self, "_copy_nomad", False) and not in_nomad:     # results go elsewhere: upload those files too
+            files = [{k: v for k, v in f.items() if k not in ("nomad_path", "nomad_upload")} for f in files]
         orig = self.w_orig_name.value.strip().strip("/") or ORIGINALS if self.w_orig.value else ""
         if in_nomad:                                     # retry: the data files are already in the project
             files = [dict(f, nomad_path=in_nomad[f["name"]]) if f["name"] in in_nomad else f for f in files]
@@ -1721,7 +1612,7 @@ class App:
         """README.md of the data-set folder and of its folder of original data -- only where NOMAD has none yet
         (an existing README is never overwritten)."""
         from . import naming
-        uid = self.source.upload_id if self.client else None
+        uid = self.target.upload_id if self.out else None
         out = {}
         gen = f"EMingest {__version__}"
         cand = {"README.md": naming.readme(meta, rows, folder, self.naming_codes(), self._kb_naming(),
@@ -1731,7 +1622,7 @@ class App:
             cand[f"{orig}/README.md"] = naming.readme(meta, rows, f"{folder}/{orig}", self.naming_codes(),
                                                       self._kb_naming(), generator=gen, kind="originals")
         for rel, text in cand.items():
-            if uid and self.client.raw_exists(uid, f"{folder}/{rel}"):
+            if uid and self.out.raw_exists(uid, f"{folder}/{rel}"):
                 self.log(f"{folder}/{rel} exists already: kept as it is")
                 continue
             out[rel] = text
@@ -1741,17 +1632,17 @@ class App:
         """Existing sample / instrument entries in NOMAD with the same ID (base-section ``lab_id``): the data set
         refers to them instead of writing new ones (one entry per specimen and per microscope)."""
         out = {}
-        if not self.client:
+        if not self.out:
             return out
         sid = str((meta.get("sample") or {}).get("identifier_sample") or "").strip()
         iid = elnm.instrument_lab_id(meta.get("instrument") or {})
         try:
             if sid:
-                r = self.client.find_entity(sid, ["TEMSample", "ELNSample", "CompositeSystem"])
+                r = self.out.find_entity(sid, ["TEMSample", "ELNSample", "CompositeSystem"])
                 if r:
                     out["sample_ref"] = r
             if iid:
-                r = self.client.find_entity(iid, ["TEMInstrument", "ELNInstrument", "Instrument"])
+                r = self.out.find_entity(iid, ["TEMInstrument", "ELNInstrument", "Instrument"])
                 if r:
                     out["instrument_ref"] = r
         except Exception as e:  # noqa: BLE001
@@ -1792,23 +1683,33 @@ class App:
             self.w_stop.disabled = True
 
     def _push(self):
-        if not self.client and not self.connect():
+        t = self.target
+        if not t.other and not self.client and not self.connect():
             raise ValueError("not connected to NOMAD")
+        if not t.signed_in:
+            raise ValueError("not signed in to the NOMAD of the results: " + ("connect to it in tab 4" if t.other else
+                                                                               "NOMAD login or API token in tab 1"))
         req, _rec = md.check(self.get_meta())
         if req and not self.w_force.value:
             raise ValueError("required metadata missing (tab 2): " + ", ".join(req) +
                              " — fill them in or tick 'upload although required metadata are missing'")
-        uid = NEW if self.source.w_proj.value == NEW else self.source.upload_id
+        pan = t.panel
+        uid = NEW if t.new_project else t.upload_id
         if not uid:
-            raise ValueError("choose the NOMAD project (tab 1)")
-        if uid == NEW and self.source.limit is not None and self.source.n_open >= self.source.limit:
+            raise ValueError("choose the NOMAD project of the results (tab 4)" if t.other else
+                             "choose the NOMAD project (tab 1)")
+        if uid == NEW and pan.limit is not None and pan.n_open >= pan.limit:
             raise ValueError("the maximum number of open NOMAD projects is reached: choose an existing project")
+        conv = self.w_conv.value
+        if conv == "action" and t.other and pan.w_inst.value != "__this__":
+            raise ValueError("the conversion on a NOMAD worker runs only in the NOMAD of this dashboard: choose "
+                             "'here, before uploading' for another NOMAD")
         with self.lock:
             other = [f["name"] for f in self.files.values() if f.get("nomad_upload") and f["nomad_upload"] != uid]
-        if other:
+        if other and not t.differs:
             raise ValueError(f"{len(other)} file(s) are in another NOMAD project ({', '.join(other[:3])}): choose "
                              f"that project or remove them in tab 1")
-        conv = self.w_conv.value
+        self._copy_nomad = t.differs or bool(other)   # files of tab 1's project are uploaded again (copied)
         sp = self.steps
         with self.lock:
             n_files = len(self.files)
@@ -1850,7 +1751,7 @@ class App:
         if uid == NEW:
             sp.begin("project")
             try:
-                uid = self.source.ensure_project(p["meta"]["entry"].get("experiment_alias") or p["name"])
+                uid = t.ensure_project(p["meta"]["entry"].get("experiment_alias") or p["name"])
             except NomadError as e:
                 raise ValueError(str(e)) from None
             sp.done("project", uid)
@@ -1883,7 +1784,7 @@ class App:
                       f"{_mb(sent)} of {_mb(size)}, {rate / 1e6:.1f} MB/s" +
                       (f", about {eta:.0f} s left" if eta >= 1 else ""))
         sp.begin("pack")
-        r = self.client.upload(p["items"], upload_id=uid, folder=p["folder"], progress=prog, tmp_dir=self.work_dir,
+        r = self.out.upload(p["items"], upload_id=uid, folder=p["folder"], progress=prog, tmp_dir=self.work_dir,
                                status=status, pack=pack)
         uid = r["upload_id"]
         shutil.rmtree(p["out"], ignore_errors=True)
@@ -1897,7 +1798,7 @@ class App:
             msg = s.get("last_status_message") or s.get("current_process") or "processing"
             frac = (k / n) if isinstance(n, int) and n and isinstance(k, int) else None
             sp.update("process", frac, f"{msg}" + (f" — {k} of {n} entries" if frac is not None else ""))
-        st = self.client.wait_processed(uid, timeout=1800, callback=proc)
+        st = self.out.wait_processed(uid, timeout=1800, callback=proc)
         n = st.get("entries")
         if st.get("process_running"):
             sp.warn("process", "still processing after 30 min — see the project in NOMAD")
@@ -1923,6 +1824,7 @@ class App:
             else:
                 sp.skip("coauthors", "no new users with a NOMAD account")
         self.w_push_status.value = msg
+        t.remember(folder=p["folder"], base=p["name"])   # folder, base name, codes, authors: next time
         self._list_uploads()
         if conv == "action":
             from . import ingest
@@ -1936,7 +1838,7 @@ class App:
         sp = self.steps
         sp.begin("action", "starting")
         try:
-            iid = self.client.start_action(ACTION_ID, data)
+            iid = self.out.start_action(ACTION_ID, data)
         except NomadError as e:
             sp.fail("action", f"not started: {e}"[:200])
             self.w_result.value = _ok(f"the conversion action could not be started ({e}); the files are in "
@@ -2026,12 +1928,12 @@ class App:
         bad = sum(1 for x in res if x.get("status") == "failed")
         (sp.warn if bad else sp.done)("convert", f"{ok} NXem file(s)" + (f", {bad} failed" if bad else ""))
         sp.begin("transfer")
-        up = self.client.upload(p["items"], upload_id=r["upload_id"], folder=p["folder"], tmp_dir=self.work_dir,
+        up = self.out.upload(p["items"], upload_id=r["upload_id"], folder=p["folder"], tmp_dir=self.work_dir,
                                 progress=lambda a, b: sp.update("transfer", a / max(b, 1), f"{_mb(a)} of {_mb(b)}"))
         shutil.rmtree(p["out"], ignore_errors=True)
         sp.done("transfer", f"{up['files']} file(s)")
         sp.begin("process", "waiting for NOMAD")
-        st = self.client.wait_processed(r["upload_id"], timeout=1800)
+        st = self.out.wait_processed(r["upload_id"], timeout=1800)
         (sp.warn if st.get("errors") else sp.done)("process", str(st.get("process_status") or "done"))
         self.w_result.value = _ok(f"✔ converted here: {ok} NXem file(s) added to folder {p['folder']}", not bad)
         if bad:
@@ -2043,9 +1945,9 @@ class App:
         if not ids:
             return ""
         try:
-            new = self.client.add_coauthors(uid, ids)
+            new = self.out.add_coauthors(uid, ids)
             if new:
-                self.client.wait_processed(uid, timeout=600)
+                self.out.wait_processed(uid, timeout=600)
         except NomadError as e:
             return (f"<br><span style='color:#b26a00'>the users could not be made co-authors of the project "
                     f"({html.escape(str(e))[:200]})</span>")
@@ -2063,25 +1965,25 @@ class App:
             over = limit and time.time() - t0 > limit
             if self._stop_req.is_set() or over:
                 try:
-                    self.client.stop_action(iid)
+                    self.out.stop_action(iid)
                 except NomadError as e:
                     self.log(f"stopping action {iid}: {e}")
                 return "LIMIT" if over and not self._stop_req.is_set() else "STOPPED"
             try:
-                s = self.client.action_status(iid)
+                s = self.out.action_status(iid)
             except NomadError as e:
                 self.w_result.value = _ok(f"status of the action: {e}", False)
                 return
             if s in ("COMPLETED", "FAILED", "TERMINATED", "CANCELED", "CANCELLED", "TIMED_OUT", "STOPPED"):
                 txt = ""
                 try:
-                    res = self.client.action_result(iid) or {}
+                    res = self.out.action_result(iid) or {}
                     res = res.get("data", res) if isinstance(res, dict) else res
                     txt = (res or {}).get("message", "") if isinstance(res, dict) else str(res)
                 except NomadError as e:
                     txt = str(e)
                 if s != "COMPLETED":
-                    why = self.client.action_error(iid)
+                    why = self.out.action_error(iid)
                     if why:
                         txt = f"{txt} — log of the action: {why}" if txt else why
                 self._action_msg = str(txt or "")

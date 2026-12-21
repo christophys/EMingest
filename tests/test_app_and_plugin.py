@@ -13,7 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 import yaml
 from conftest import full_meta
-from mocks import ELAB_KEY, TOKEN
+from mocks import ELAB_KEY, TOKEN, MockNomad
 from test_core import KINDS, _elab_fixture
 
 from emingest.app import ACTION_ID, App
@@ -37,7 +37,7 @@ def test_app_local_conversion_and_upload(mock, tem_files, tmp_path):
     _fill(app, full_meta())
     assert app.get_meta()["sample"]["history"] == "<p>FIB lift-out, 2 kV cleaning</p>"
     assert app.connect() and app.w_banner.value == "" and "signed in to" in app.w_conn_status.value
-    assert app.source.box in app.tabs.children[0].children and app.w_nomad_where in app.tabs.children[3].children
+    assert app.source.box in app.tabs.children[0].children and app.target.box in app.tabs.children[3].children
     app.source.w_proj.value = "U1"
     app.w_conv.value = "local"
     app.push()
@@ -416,3 +416,38 @@ def test_local_conversion_can_be_stopped(tmp_path, tem_files):
     rc, _log, why = convert._run([__import__("sys").executable, str(slow)], dict(os.environ),
                                  stop=lambda: time.time() - t0 > 0.5)
     assert why == "stopped" and time.time() - t0 < 5
+
+
+def test_app_upload_into_another_nomad(mock, tem_files, tmp_path):
+    """Data taken from a project of one NOMAD (tab 1), the data set uploaded into another NOMAD (tab 4): the files
+    of the first project are uploaded again (copied); folder, codes and authors are remembered in the browser."""
+    other = MockNomad()
+    try:
+        app = App(work_dir=str(tmp_path / "w"), server_mode=False, nomad_url=mock.url, token=TOKEN)
+        assert app.add_local(tem_files) == len(KINDS)
+        assert app.wait_inspected()
+        _fill(app, full_meta())
+        assert app.connect()
+        app.source.w_proj.value = "U1"
+        with app.lock:                                        # one file came from the project of tab 1
+            first = next(iter(app.files))
+            app.files[first].update(nomad_path=f"raw/{first}", nomad_upload="U1")
+        t = app.target
+        t.w_where.value = "other"
+        assert t.dest.connect(url=other.url, token=TOKEN)
+        t.dest.select_project(None, "copy of the session")
+        assert t.differs and app.out is t.dest.client
+        app.w_conv.value = "local"
+        app.push()
+        assert "✔" in app.w_push_status.value, app.w_push_status.value
+        uid = next(u for u in other.uploads if u != "U1")
+        up = other.uploads[uid]
+        assert other.names[uid] == "copy of the session"
+        assert f"tem/STO_session/original_data/{first}" in up               # copied from the first NOMAD
+        assert "tem/STO_session/STO_session.archive.yaml" in up and not any(p.startswith("tem/") for p in
+                                                                            mock.uploads["U1"])
+        mem = app.store.get("target_emingest")
+        assert mem["where"] == "other" and "tem/STO_session" in mem["folders"]
+        assert app.store.get("authors")[0]["name"]
+    finally:
+        other.server.shutdown()

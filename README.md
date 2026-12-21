@@ -480,3 +480,27 @@ tab1 = W.VBox([src.box, ...])                          # src.summary(): a status
 Inside NOMAD the dashboard page calls `src.use_this_nomad(nomad_token(cookies), api_candidates(headers,
 root_path), public_api_url(headers, root_path))` (functions of the same module).
 
+## The shared results and HPC blocks
+
+Two more blocks of `emingest` are shared by the dashboards:
+
+* **`emingest/target.py` — where the results go** (EMingest tab 4, inlineHolo tab 6, fit4DSTEM tab 4, fitLARBED
+  tab 4). *Results go to* (•) the same NOMAD and project as the data (tab 1), or ( ) another NOMAD or project —
+  then the same NOMAD dialog as in tab 1 appears (address or instance, API token, project, file tree). Below:
+  folder, base name, file names after the file naming convention (PROJ, NAMEABR, EXP, SAMPLE, MEAS, version), a
+  README.md describing the conversion / reconstruction (only where the folder has none), and the **authors**
+  (name, affiliation, e-mail, ORCID, role; linked to NOMAD users; in EMingest they used to be in tab 2).
+  EMingest uploads the whole data set there; files that came from the project of tab 1 are copied when the
+  results go elsewhere. The NOMAD worker (conversion action) is available only in the NOMAD of the dashboard.
+* **`emingest/hpc.py` — where a job runs** (fit4DSTEM, fitLARBED): a SLURM cluster over SSH (`hpc_ssh.py`:
+  login node, user, password and one-time code for this login only, host-key check, SLURM settings of the server;
+  start, queue, cancel, delete data) or a **Galaxy server** (`galaxy.py`; usegalaxy.eu by default): API key,
+  history, tool (search, its inputs), the data sent (files in NOMAD are fetched by Galaxy with a short-lived
+  signed link), status, and the outputs fetched into the folder of the results. The tool must be installed on
+  that Galaxy server.
+* **`emingest/browserstore.py` — remembered settings**: both blocks remember what was entered (results NOMAD,
+  folders, base names, naming codes, README choice, authors, cluster servers and their SLURM settings, Galaxy
+  server, history and tool) in cookies of the browser (`emd_*`, one year, shared by the dashboards of the same
+  NOMAD) and offer it as default or suggestion the next time. Tokens, API keys, passwords and one-time codes are
+  never stored.
+

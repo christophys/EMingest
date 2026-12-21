@@ -93,7 +93,7 @@ def session_dir(prefix):
     return tempfile.mkdtemp(prefix=prefix, dir=base)
 
 def make_app(cookies=None, headers=None, root_path=None, work_dir=None):
-    app = App(work_dir=work_dir, server_mode=True, in_nomad=True)
+    app = App(work_dir=work_dir, server_mode=True, in_nomad=True, cookies=cookies)
     connect(app, nomad_token(cookies), api_candidates(headers, root_path), public_api_url(headers, root_path))
     return app
 

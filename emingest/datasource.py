@@ -222,7 +222,8 @@ class DataSource:
     def __init__(self, what="data", accept=(), server_mode=True, work_dir=None, default_folder="",
                  open_label="open the selected files", open_tooltip=None, on_nomad=None, on_local=None,
                  store_default=True, help_html="", local_extra=None, default_url=None, default_project="recent",
-                 target=None, multiple=True, rows=10, opener=None, token="", keep_note=""):
+                 target=None, multiple=True, rows=10, opener=None, token="", keep_note="", nomad_only=False,
+                 title="From NOMAD"):
         self.what = what
         self.server_mode = server_mode
         self.work_dir = os.path.abspath(work_dir or os.getcwd())
@@ -301,7 +302,7 @@ class DataSource:
         ind = lambda: W.HTML("", layout=W.Layout(width=LABEL_W, min_width=LABEL_W))  # noqa: E731
         style = W.HTML("<style>.ds-sec{border-top:1px solid #e3e3e3;padding-top:4px;margin-top:4px}</style>")
         self.nomad_box = W.VBox([
-            W.HBox([lab("From NOMAD"), self.w_inst, self.w_custom, self.w_token, self.b_conn]),
+            W.HBox([lab(title), self.w_inst, self.w_custom, self.w_token, self.b_conn]),
             W.HBox([ind(), self.w_conn]),
             W.HBox([W.HTML("project", layout=W.Layout(width=LABEL_W, min_width=LABEL_W)), self.w_proj,
                     self.w_proj_name, self.w_proj_id, self.b_proj, self.w_proj_link]),
@@ -316,7 +317,10 @@ class DataSource:
         self.w_help = W.HTML(f"<details style='font-size:12px;color:#444;margin:2px 0 0 {LABEL_W}'>"
                              f"<summary style='cursor:pointer;color:#1565c0'>How does this work?</summary>"
                              f"{HELP}{help_html}</details>")
-        self.box = W.VBox([style, self.nomad_box, self.local_box, self.w_help])
+        if on_nomad is None:                       # only for choosing a project and a folder
+            self.tree.b_add.layout.display = "none"
+        self.box = W.VBox([style, self.nomad_box] if nomad_only else [style, self.nomad_box, self.local_box,
+                                                                      self.w_help])
         self.w_token.value = str(token or "")
         self._quiet = False
         self._store_note()
@@ -455,6 +459,20 @@ class DataSource:
             self.w_conn.value = _ok("not signed in to NOMAD: open the dashboard from the NOMAD GUI (at the address "
                                     "you signed in with), or enter an API token", None)
         return self.connect()
+
+    def copy_this(self, other):
+        """Offer "this NOMAD" of another panel (the one of tab 1) too, without choosing it."""
+        if other._this is None or self._this is not None:
+            return
+        self._this = dict(other._this)
+        host = _host(self._this["public_url"] or self._this["url"])
+        self._quiet = True
+        try:
+            self.w_inst.options = [(f"this NOMAD ({host})", THIS)] + [
+                o for o in self.w_inst.options if o[1] != THIS and NOMAD_URLS.get(o[1], o[1]) !=
+                (self._this["public_url"] or self._this["url"])]
+        finally:
+            self._quiet = False
 
     def _inst_changed(self, _ch=None):
         if self._quiet:
