@@ -241,3 +241,16 @@ def test_hpc_galaxy_run_and_results_into_nomad(mock, tmp_path, no_proxy):
     assert gm["url"] == g.url and gm["tools"]["fitlarbed"] == "toolshed/fitlarbed_job/1.0"
     assert "GKEY" not in json.dumps(st.values)
     g.server.shutdown()
+
+
+def test_fingerprint_box_is_below_the_message():
+    """The box to confirm the host key comes right after the message that asks for it, not among the settings."""
+    from emingest.hpc import HpcPanel
+
+    p = HpcPanel(app="test")
+
+    def inside(box, w):
+        return box is w or any(inside(c, w) for c in getattr(box, "children", ()))
+    rows = list(p.slurm_run.children)
+    i = next(k for k, r in enumerate(rows) if inside(r, p.w_msg))
+    assert inside(rows[i + 1], p.w_trust) and not inside(p.slurm_settings, p.w_trust)

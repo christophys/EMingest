@@ -152,14 +152,15 @@ class HpcPanel:
                 lib = [W.HTML(t + "Install it with this button, or use the start command below."), b_inst,
                        self.w_lib_msg]
         rows = [W.HBox([_lab("server"), self.w_server]),
-                W.HBox([_lab(""), W.VBox([self.w_host, self.w_user]), W.VBox([self.w_pass, self.w_code])]),
-                W.HBox([_lab(""), self.w_trust])]
+                W.HBox([_lab(""), W.VBox([self.w_host, self.w_user]), W.VBox([self.w_pass, self.w_code])])]
         sl = [self.w_slurm[k] for k, _l, _p in SLURM_FIELDS]
         rows += [W.HBox([_lab("SLURM"), W.VBox(sl[0:3:2]), W.VBox(sl[1:2] + sl[4:5])]),
                  W.HBox([_lab(""), W.VBox([sl[3], sl[5]])])]
         rows += lib
         self.slurm_settings = W.VBox(rows)
-        self.slurm_run = W.VBox([W.HBox([_lab(""), W.HBox(btn + [b_out])]), W.HBox([_lab(""), self.w_msg]), self.w_out,
+        # the box for the fingerprint right below the message that asks for it
+        self.slurm_run = W.VBox([W.HBox([_lab(""), W.HBox(btn + [b_out])]), W.HBox([_lab(""), self.w_msg]),
+                                 W.HBox([_lab(""), self.w_trust]), self.w_out,
                        W.HTML("<small>The password and one-time code are used for this login only and are never "
                               "stored. The computer that runs this dashboard must reach the login node; the start "
                               "script runs detached there, so closing the dashboard does not stop the job. "
