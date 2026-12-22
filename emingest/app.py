@@ -94,6 +94,7 @@ class App:
         os.makedirs(self.files_dir, exist_ok=True)
         self.files = {}                       # name -> info (formats.inspect_file + kind_user, source, ready)
         self.lock = threading.RLock()
+        self._render_lock = threading.RLock()          # see _render_table
         self._busy = False
         self.elab_result = None
         self.elab_client = None
@@ -345,6 +346,12 @@ class App:
         return f.get("kind_user") or f.get("kind") or "other"
 
     def _render_table(self):
+        # one rendering at a time, each from the files as they are then: a rendering that read them earlier cannot
+        # overwrite a newer one (the inspection threads render when they finish)
+        with self._render_lock:
+            self._render_table_now()
+
+    def _render_table_now(self):
         with self.lock:
             fl = list(self.files.values())
         if not fl:
