@@ -183,3 +183,31 @@ class MockElab:
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.base = "http://127.0.0.1:%d" % self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+
+def _nxem(path, sample="STO lamella 12", user=("Sara Timm", "HU Berlin", "sara@example.org")):
+    import h5py
+    with h5py.File(path, "w") as f:
+        e = f.create_group("entry1")
+        e.attrs["NX_class"] = "NXentry"
+        e["definition"] = "NXem"
+        e["experiment_alias"] = "BTO/STO interface, HRSTEM"
+        smp = e.create_group("sample")
+        smp.attrs["NX_class"] = "NXsample"
+        smp["name"] = sample
+        smp["identifier_sample"] = "S-12"
+        u = e.create_group("user1")
+        u.attrs["NX_class"] = "NXuser"
+        u["name"], u["affiliation"], u["email"] = user
+    return path
+
+
+def _wait(cond, timeout=20):
+    import time
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        if cond():
+            return True
+        time.sleep(0.05)
+    return False
+

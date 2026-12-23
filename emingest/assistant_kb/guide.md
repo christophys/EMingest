@@ -35,6 +35,31 @@ co-authors of the project and can edit its metadata.
 The files are uploaded into the project; EMingest converts them to NeXus NXem, either right away or on a NOMAD
 worker for large data. The original files are kept next to the NeXus files.
 
+## Transfer to another NOMAD Oasis
+EMingest also moves data sets from one Oasis to another without converting them again. Load the NXem (.nxs) files
+in tab 1, together with their eln_data.yaml if there is one: their metadata go into tab 2 and the authors into
+tab 4, and tab 4 switches to "another NOMAD or another project" and "no conversion". Connect to the other Oasis in
+tab 4 with its address and an API token of that Oasis, choose a project, update the metadata if needed, and press
+upload: the NXem files are copied into the data-set folder with a new ELN entry and README.
+
+## API token
+An API token lets EMingest act in a NOMAD in your name (another Oasis, or a dashboard running outside NOMAD).
+Make one in that NOMAD: profile menu (top right) -> Settings -> Tokens, new token with the scopes uploads:read and
+uploads:write (and users:read, users:invite for co-authors), Create, copy it and paste it into the token field of
+tab 1 (NOMAD of the data) or tab 4 (NOMAD of the results). Tokens are valid for 30 days by default and can be
+extended. Treat a token like a password: never paste it into the chat or send it to anybody; delete it in NOMAD if
+it may have leaked. Inside NOMAD's own dashboard no token is needed for that NOMAD.
+
+## Logging in to NOMAD
+Oases usually use the central NOMAD accounts (nomad-lab.eu): one user name and password for every Oasis. If the
+dashboard says you are not signed in, open it from the NOMAD page at the same address you logged in with
+(localhost and 127.0.0.1 count as different), or paste an API token in tab 1.
+
+## Projects, co-authors and publishing
+A project (an upload in NOMAD) is a folder of files and entries that is shared and published together; until it
+is published only its members see it. Authors with a NOMAD account become co-authors of the project. Published
+projects are public and can no longer be changed.
+
 ## File names and README
 EMingest names folders and files after the file naming convention of the CRC 1772 (FU / HU research data
 management), which is used for all data:

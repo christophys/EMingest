@@ -127,4 +127,6 @@ def test_existing_nxs_uploaded_without_spaces(tmp_path):
     f.write_bytes(b"x")
     ds = ingest.build_dataset([{"path": str(f), "name": f.name, "kind": "other"}], {"entry": {}, "project": {},
                               "sample": {}, "instrument": {}, "users": []}, "s", "tem/s", str(tmp_path / "out"))
-    assert [rel for _l, rel in ds["items"] if rel.endswith(".nxs")] == ["original_data/old_run_3.nxs"]
+    # without conversion a NeXus file is already the final data: into the data-set folder (no spaces), not into
+    # the folder of original data
+    assert [rel for _l, rel in ds["items"] if rel.endswith(".nxs")] == ["old_run_3.nxs"]

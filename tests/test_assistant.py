@@ -1,3 +1,4 @@
+import os
 """The chatbot (tab 5): dialog with and without the language model, knowledge base from a NOMAD project."""
 import json
 import threading
@@ -5,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 import yaml
-from mocks import TOKEN
+from mocks import _nxem, _wait, TOKEN
 
 from emingest import assistant
 from emingest.app import App
@@ -74,6 +75,8 @@ def test_dialog_fills_metadata_and_uploads(mock, llm, tem_files, tmp_path, monke
     app.chat.llm = app._llm()
     ch = app.chat
     out = ch.start()
+    assert [v for _l, v in out[-1]["choices"]] == ["__ingest__", "__transfer__", "__help__"]
+    out = ch.choose("__ingest__")
     assert out[-1]["choices"][0][1] == "__new__" and any(v == "U1" for _l, v in out[-1]["choices"])
     ch.choose("__new__")
     ch.say("BTO on STO interface")                                   # name of the new project
@@ -132,6 +135,7 @@ def test_dialog_without_language_model(mock, tmp_path):
     app.chat.llm = assistant.LLM(url="http://127.0.0.1:9/none", timeout=2)      # not reachable
     ch = app.chat
     ch.start()
+    ch.choose("__ingest__")
     ch.choose("U1")
     assert app.source.w_proj.value == "U1" and ch.step == "files"
     ch.step = "composition"
@@ -202,3 +206,79 @@ def test_dialog_proposes_names_after_the_convention(mock, tem_files, tmp_path):
     assert app.w_nc["sample"].value == "CNTonG" and "A01_MM_TEM_CNTonG_Img_" in ch.history[-1]["html"]
     ch.choose(assistant.YES)
     assert ch.step in ("summary", "fill")
+
+
+def test_nxem_files_fill_the_metadata_and_set_up_a_transfer(mock, tem_files, tmp_path):
+    import os
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    before = (app.target.w_where.value, app.w_conv.value)
+    app.add_local(_nxem(str(tmp_path / "a.nxs")))
+    app.wait_inspected()
+    assert _wait(lambda: app.target.w_where.value == "other")
+    m = app.get_meta()
+    assert m["sample"]["name"] == "STO lamella 12" and m["entry"]["experiment_alias"] == "BTO/STO interface, HRSTEM"
+    assert any(u.get("name") == "Sara Timm" and u.get("email") == "sara@example.org" for u in m["users"])
+    assert app.w_conv.value == "none" and "Transfer" in app.w_transfer_note.value and app.is_transfer
+    # raw data added: no longer a transfer, tab 4 as before
+    app.add_local(os.path.join(tem_files, "eels.msa"))
+    app.wait_inspected()
+    assert _wait(lambda: (app.target.w_where.value, app.w_conv.value) == before)
+    assert not app.is_transfer and app.w_transfer_note.value == ""
+
+
+def test_transfer_puts_the_nexus_files_into_the_data_set_folder(tmp_path):
+    from emingest import ingest, metadata as md
+    f = _nxem(str(tmp_path / "scan 1.nxs"))
+    files = [{"name": "scan 1.nxs", "path": f, "size": os.path.getsize(f), "format": "NeXus", "kind": "image"}]
+    ds = ingest.build_dataset(files, md.empty(), "ds", "EM/ds", str(tmp_path / "out"), schema="core",
+                              conversion="none", originals="")
+    assert (f, "scan_1.nxs") in ds["items"] and ds["data_paths"] == ["EM/ds/scan_1.nxs"]
+
+
+def test_chatbot_transfer_dialog(mock, tmp_path):
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.chat.llm = None
+    app.add_local(_nxem(str(tmp_path / "a.nxs")))
+    app.wait_inspected()
+    assert _wait(lambda: app.is_transfer and app.target.w_where.value == "other")
+    ch = app.chat
+    out = ch.start()
+    assert "transfer" in out[-1]["html"] and out[-1]["choices"][0][1] == "__transfer__"
+    ch.choose("__transfer__")
+    assert ch.step == "t_files" and "1 NXem file" in ch.history[-1]["html"]
+    ch.choose(assistant.YES)
+    assert ch.step == "t_oasis"
+    ch.say(mock.url)                                                 # the address of the other Oasis
+    assert app.target.dest.w_inst.value == "__custom__" and ch.step == "t_token"
+    out = ch.choose("__token_help__")
+    assert "Settings" in out[1]["html"] and "never paste it into this chat" in out[1]["html"]
+    app.target.dest.w_token.value = TOKEN                            # pasted into tab 4
+    assert _wait(lambda: app.target.dest.signed_in)
+    ch.choose(assistant.YES)
+    assert ch.step == "t_project"
+    ch.choose("__new__")
+    assert ch.step == "summary" and any(lbl.startswith("⇄ Transfer") for lbl, _v in ch.history[-1]["choices"])
+    assert app.target.dest.w_proj.value == "__new__"
+    assert (app.target.w_where.value, app.w_conv.value) == ("other", "none")
+
+
+def test_chatbot_help_and_secrets(mock, tmp_path):
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    app.chat.llm = None
+    ch = app.chat
+    ch.start()
+    ch.choose("__help__")
+    assert ch.step == "help" and {v for _l, v in ch.history[-1]["choices"]} >= {"token", "login", "projects",
+                                                                                  "transfer", "__back__"}
+    out = ch.choose("token")
+    assert "uploads:write" in out[1]["html"]
+    ch.choose("__back__")
+    assert ch.step == "task"
+    secret = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJ4In0.c2lnbmF0dXJl"
+    out = ch.say(secret)
+    assert all(secret not in (m.get("html") or "") for m in ch.history) and "hidden" in out[0]["html"]
+    assert assistant.looks_like_secret("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
+    assert not assistant.looks_like_secret("https://nomad.example.org/backend/api/v1/uploads")
+    assert not assistant.looks_like_secret("0000-0002-1825-0097")

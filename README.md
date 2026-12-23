@@ -268,7 +268,9 @@ EM/A01_MM_TEM_CNTonG_20171130/                                 {PROJ}_{NAMEABR}_
 
 ## 5 · Chatbot
 
-The **Chatbot** tab guides a first-time user: it asks one thing at a time -- the NOMAD project (or a new one), the
+The **Chatbot** tab first asks what the user wants to do: put new microscope data into NOMAD, **transfer** data
+sets to another NOMAD Oasis, or get **help with NOMAD** (API tokens, logging in, projects and sharing). For new
+data it asks one thing at a time -- the NOMAD project (or a new one), the
 files, a title for the session, when it took place, the microscope, the specimen (name, ID, composition, form,
 preparation), the aim, the people -- and fills in tabs 1–4. Every question comes with a suggestion where there is
 one, confirmed with one click -- including the project code and the file names after the naming convention
@@ -280,6 +282,20 @@ field values by a language model; questions ("what is the physical form?") are a
 lists what is still missing, asks for the required fields and starts the upload, whose progress it shows.
 
 ![Tab 5: the chatbot](docs/screenshots/08_chatbot.png)
+
+For a **transfer** it asks for the NXem files (tab 1), the other Oasis (one of the list or an address), checks the
+connection made with an API token of that Oasis in tab 4, and the project there, then shows the summary with the
+metadata taken from the files. A token typed into the chat is recognised, hidden and not kept (it is never sent to
+the language model); the help explains where tokens belong.
+
+### Transferring data sets between Oases
+
+When tab 1 holds only NXem files (with their `eln_data.yaml`, ELN archive or README, if any), EMingest takes
+their metadata into tab 2 and the authors into tab 4 (empty fields only; the `eln_data.yaml` / ELN archive of the
+data set first, then the NXem files), and sets tab 4 to **another NOMAD** and **no conversion**. The NXem files are
+copied as they are into the data-set folder of the other Oasis (no `original_data` folder), with a new ELN entry
+(and README) from the metadata as they are now, so they can be updated on the way. Adding other data files undoes
+the transfer setting, unless it was changed by hand.
 
 **Language model:** any OpenAI-compatible chat-completions endpoint; by default the HU LLM
 (`https://llm3-compute.cms.hu-berlin.de/v1/chat/completions`, model `llm3`, temperature 0.1). Endpoint, API key,

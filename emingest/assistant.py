@@ -42,6 +42,15 @@ PHYSICAL_FORMS = ["lamella", "thin_film", "foil", "bulk", "powder", "nanoparticl
 
 
 # ================================================================================================ LLM
+def looks_like_secret(text):
+    """A token or password rather than an answer: a JWT, or one long word of letters, digits and symbols."""
+    t = str(text).strip()
+    if re.fullmatch(r"eyJ[\w-]+\.[\w-]+\.[\w-]*", t):
+        return True
+    return " " not in t and len(t) >= 32 and bool(re.search(r"\d", t)) and bool(re.search(r"[A-Za-z]", t)) \
+        and not re.match(r"^(https?://|www\.)", t) and not re.fullmatch(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", t)
+
+
 class LLMError(Exception):
     pass
 
@@ -338,6 +347,65 @@ class Context:
     def upload(self):                           # start the upload (tab 4); returns a status text
         return ""
 
+    # transfer of data sets to another NOMAD (Oasis): tab 4 with another NOMAD and no conversion
+    def is_transfer(self):                      # tab 1 holds only NXem files (and their ELN / README files)
+        return False
+
+    def set_transfer(self, on=True):            # tab 4: another NOMAD, no conversion (or back)
+        pass
+
+    def target_instances(self):                 # [(label, value)] of the NOMAD installations to choose from
+        return []
+
+    def set_target(self, value, url=""):        # choose the NOMAD of the results (value from target_instances)
+        pass
+
+    def target_status(self):                    # (signed in?, text) of the NOMAD of the results
+        return False, ""
+
+    def target_projects(self):                  # [(upload_id, name)] there
+        return []
+
+    def select_target_project(self, upload_id, new_name=""):
+        pass
+
+
+HELP = {
+    "token": (
+        "🔑 API token",
+        "An <b>API token</b> lets EMingest act in a NOMAD in your name, for example to store data in another Oasis "
+        "or to read a project when the dashboard runs elsewhere. To make one:<ol style='margin:4px 0'>"
+        "<li>log in to that NOMAD and open the profile menu (top right);</li>"
+        "<li>choose <b>Settings</b>, then <b>Tokens</b>;</li>"
+        "<li>make a new token with the scopes <code>uploads:read</code> and <code>uploads:write</code>, plus "
+        "<code>users:read</code> and <code>users:invite</code> to find co-authors and add them;</li>"
+        "<li>press <b>Create</b>, copy the token and paste it into the token field: tab 1 for the NOMAD of your "
+        "data, tab 4 for the NOMAD of the results.</li></ol>"
+        "Tokens are valid for 30 days by default and can be extended. Treat a token like a password: "
+        "<b>never paste it into this chat</b>, do not send it to anybody, and delete it in NOMAD if it may have "
+        "leaked. Inside NOMAD's own dashboard you need no token for that NOMAD."),
+    "login": (
+        "👤 Logging in",
+        "NOMAD Oases usually use the central NOMAD accounts (nomad-lab.eu): the same user name and password work on "
+        "every Oasis. Opened from NOMAD, the dashboard uses your NOMAD login. If it says you are not signed in, "
+        "open it from the NOMAD page at the same address you logged in with (localhost and 127.0.0.1 count as "
+        "different), or paste an API token in tab 1."),
+    "projects": (
+        "📁 Projects and sharing",
+        "A <b>project</b> (an <i>upload</i> in NOMAD) is a folder of files and entries that you share and publish "
+        "together. Until it is published, only its members see it. EMingest makes the authors who have a NOMAD "
+        "account co-authors of the project, so that they can add and edit metadata; more people can be added in "
+        "NOMAD under the project's members. Publishing makes it public and fixed: published files cannot be "
+        "changed any more."),
+    "transfer": (
+        "⇄ Transfer to another Oasis",
+        "EMingest can move data sets from one NOMAD Oasis to another without converting them again: load the NXem "
+        "files (with their eln_data.yaml, if there is one) in tab 1. Their metadata fill tabs 2 and 4, and tab 4 "
+        "switches to <b>another NOMAD</b> and <b>no conversion</b>. Connect to the other Oasis in tab 4 (address and "
+        "an API token of that Oasis), choose a project, check or update the metadata, and upload: the NXem files "
+        "are copied with a new ELN entry and README."),
+}
+
 
 class Assistant:
     """The dialog.  :meth:`start`, :meth:`say` (free text) and :meth:`choose` (a quick reply) return the new
@@ -425,12 +493,18 @@ class Assistant:
         hello = self._bot("Hello! I will help you put your microscope data into NOMAD, with the information that "
                           "makes them findable and understandable later. Most answers are one click; you can type "
                           "a question at any time.")
-        return [hello] + self._goto("project")
+        return [hello] + self._goto("task")
 
     def say(self, text):
         text = str(text or "").strip()
         if not text:
             return []
+        if looks_like_secret(text):              # never kept in the chat or sent to the language model
+            return [self._user("•••• (hidden)"),
+                    self._bot("That looks like a token or password, so I have not kept it. Please paste tokens only "
+                              "into the token fields of tab 1 or tab 4, never into the chat. If it was a real token, "
+                              "delete it in NOMAD (Settings → Tokens) and make a new one.")] + \
+                (self._ask(self.step, repeat=True) if self.step else [])
         out = [self._user(text)]
         if self.step is None:
             return out + self.start()
@@ -464,6 +538,40 @@ class Assistant:
     def _ask(self, step, repeat=False):
         m = self._meta()
         q = lambda default: self.kb.question(step, default)
+        if step == "task":
+            ch = [("⬆ New microscope data into NOMAD", "__ingest__"),
+                  ("⇄ Transfer data sets to another Oasis", "__transfer__"),
+                  ("❓ Help: token, login, projects", "__help__")]
+            if self.ctx.is_transfer():
+                ch = [ch[1], ch[0], ch[2]]
+                return [self._bot(q("Tab 1 holds NXem files, so this looks like a <b>transfer</b> of data sets to "
+                                    "another NOMAD Oasis. What would you like to do?"), ch)]
+            return [self._bot(q("What would you like to do?"), ch)]
+        if step == "help":
+            return [self._bot("What can I help you with?", [(lbl, k) for k, (lbl, _t) in HELP.items()] +
+                              [("↩ Back", "__back__")])]
+        if step == "t_files":
+            if self.ctx.is_transfer():
+                n = sum(1 for f in self.ctx.files() if f.get("format") == "NeXus")
+                return self._confirm(step, f"I see {n} NXem file(s) in tab 1. I have put their metadata into tab 2 "
+                                           f"and the authors into tab 4. Transfer these?", True)
+            return [self._bot("Load the NXem files of the data sets in tab 1: choose them in the NOMAD project they "
+                              "are in (with their eln_data.yaml, if there is one), or drop them from your computer. "
+                              "Tell me when they are there.", [("✔ The files are added", YES)])]
+        if step == "t_oasis":
+            ch = [(f"🌐 {lbl}", v) for lbl, v in self.ctx.target_instances()]
+            return [self._bot("To which NOMAD Oasis? Choose it, or type its address (e.g. "
+                              "https://nomad.example.org).", ch)]
+        if step == "t_token":
+            ok, txt = self.ctx.target_status()
+            if ok:
+                return self._confirm(step, f"Connected to {_esc(txt)}. Continue?", True)
+            return [self._bot("Now paste an <b>API token of that Oasis</b> into the token field of tab 4 (not into "
+                              "this chat) and press connect. Tell me when it is connected.",
+                              [("✔ Connected", YES), (HELP["token"][0] + ": how do I get one?", "__token_help__")])]
+        if step == "t_project":
+            ch = [(f"📁 {n or uid}", uid) for uid, n in self.ctx.target_projects()[:8]]
+            return [self._bot("Into which project of that Oasis?", [("➕ New project", "__new__")] + ch)]
         if step == "project":
             ch = [(f"📁 {n or uid}", uid) for uid, n in self.ctx.projects()[:8]]
             return [self._bot(q("Where should the data go? Choose one of your NOMAD projects or start a new one."),
@@ -644,15 +752,18 @@ class Assistant:
                                                            f"{m['instrument']['voltage_kV']} kV") if x)),
                 ("People", ", ".join(u.get("name", "") for u in m.get("users") or [] if u.get("name"))),
                 ("Files", str(len(self.ctx.files()))),
+                ("Transfer to", self.ctx.target_status()[1] if getattr(self, "transfer", False) else ""),
                 ("Folder", (self.ctx.naming_preview() or ([], ""))[1])]
+        rows = [r for r in rows if r[0] != "Transfer to" or r[1]]
         t = "".join(f"<tr><td style='padding:1px 8px 1px 0;color:#555'>{_esc(a)}</td><td>{_esc(b or '–')}</td></tr>"
                     for a, b in rows)
         msg = f"Here is what I have:<table style='font-size:13px'>{t}</table>"
-        ch = [("⬆ Upload to NOMAD", "__upload__"), ("✎ Change something", "__change__")]
+        up = "⇄ Transfer" if getattr(self, "transfer", False) else "⬆ Upload to NOMAD"
+        ch = [(up, "__upload__"), ("✎ Change something", "__change__")]
         if req:
             msg += (f"<span style='color:#c62828'>Still missing (required): {_esc(', '.join(req))}</span> — "
                     f"fill them in tab 2 or tell me.")
-            ch = [("✎ Change something", "__change__"), ("⬆ Upload anyway", "__upload__")]
+            ch = [("✎ Change something", "__change__"), (up + " anyway", "__upload__")]
         elif rec:
             msg += f"<small style='color:#ef6c00'>Recommended, but optional: {_esc(', '.join(rec))}</small>"
         return self._bot(msg, ch)
@@ -678,6 +789,67 @@ class Assistant:
     def _handle(self, step, value, typed):
         m = self._meta()
         val = value
+        if val == "__help__" or (typed and step != "help" and re.search(r"\b(api[- ]?)?token\b", str(val), re.I)
+                                 and not self._is_question(str(val)) and step not in ("t_oasis",)):
+            self._help_return = step if step != "help" else getattr(self, "_help_return", "task")
+            self.step = "help"
+            return self._ask("help")
+        if step == "help":
+            if val == "__back__":
+                return self._goto(getattr(self, "_help_return", None) or "task")
+            key = val if val in HELP else next((k for k in HELP if k in str(val).lower()), None)
+            if key:
+                return [self._bot(HELP[key][1])] + self._ask("help")
+            return [self._bot(self.answer(str(val)))] + self._ask("help")
+        if step == "task":
+            if val == "__transfer__" or (typed and re.search(r"transfer|übertrag|another oasis|other oasis", str(val),
+                                                             re.I)):
+                self.transfer = True
+                self.ctx.set_transfer(True)
+                return [self._bot("A transfer: the data sets are copied as they are (no conversion) to another "
+                                  "Oasis, with an updated ELN entry and README.")] + self._goto("t_files")
+            self.transfer = False
+            if self.ctx.is_transfer():
+                self.ctx.set_transfer(False)
+            return self._goto("project")
+        if step == "t_files":
+            if val in (YES, True) or typed:
+                if not self.ctx.files():
+                    return [self._bot("I do not see any files yet. Add them in tab 1, then click again.",
+                                      [("✔ The files are added", YES)])]
+                self.ctx.set_transfer(True)
+                return self._goto("t_oasis")
+            return self._ask(step)
+        if step == "t_oasis":
+            vals = {v for _l, v in self.ctx.target_instances()}
+            if val in vals:
+                self.ctx.set_target(val)
+            elif typed and re.match(r"^(https?://\S+|[\w-]+(\.[\w-]+)*\.[a-z]{2,}(/\S*)?)$", str(val).strip(), re.I):
+                url = str(val).strip()
+                self.ctx.set_target("__custom__", url if url.startswith("http") else "https://" + url)
+            else:
+                return [self._bot("Please choose an Oasis or type its address.")] + self._ask(step)
+            return self._goto("t_token")
+        if step == "t_token":
+            if val == "__token_help__":
+                return [self._bot(HELP["token"][1])] + self._ask(step)
+            ok, _txt = self.ctx.target_status()
+            if not ok:
+                return [self._bot("I am not connected to that Oasis yet. Check the address and the token in tab 4 "
+                                  "and press connect.")] + self._ask(step)
+            return self._goto("t_project")
+        if step == "t_project":
+            if val == "__new__" or (typed and val not in {u for u, _n in self.ctx.target_projects()}):
+                name = "" if val == "__new__" else str(val)
+                name = name or m["project"].get("name") or m["entry"].get("experiment_alias") or "Transferred data"
+                self.ctx.select_target_project("__new__", new_name=name)
+                msg = f"OK, a new project <b>{_esc(name)}</b> will be created there."
+            else:
+                self.ctx.select_target_project(val)
+                msg = "OK, the data sets go into that project."
+            self.step = "summary"
+            return [self._bot(msg + " Check the metadata in tab 2 (taken from the files) and change what is out of "
+                                    "date; the new ELN entry uses it.")] + [self._summary()]
         if step == "project":
             if val == "__new__" or (typed and val not in {u for u, _n in self.ctx.projects()}):
                 if typed and val != "__new__":

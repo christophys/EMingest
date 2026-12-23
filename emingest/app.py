@@ -44,7 +44,7 @@ from . import assistant
 from . import meta_templates as mtpl
 from . import metadata as md
 from .nomad import NomadError
-from .datasource import NEW, OTHER, DataSource, api_url_candidates  # noqa: F401  (api_url_candidates: moved)
+from .datasource import CUSTOM, NEW, OTHER, THIS, DataSource, api_url_candidates  # noqa: F401  (api_url_candidates: moved)
 from .nomad_project import upload_button
 from .progress import StepProgress
 
@@ -332,6 +332,7 @@ class App:
         self._refresh_meta_files()
         if name.lower().endswith(".eln"):
             self._refresh_eln_choices()
+        self._after_inspect()
 
     def wait_inspected(self, timeout=600):
         t0 = time.time()
@@ -403,6 +404,93 @@ class App:
         self.w_sel.value = ()
         self._render_table()
         self._refresh_meta_files()
+
+    # ------------------------------------------------------------------ NXem files in tab 1: a transfer
+    SIDE_FILES = ("eln_data.yaml", ".archive.yaml", ".archive.json", "readme.md", ".eln")
+
+    def nxem_files(self):
+        """(NXem files, other data files) of tab 1, without the side files of a data set (eln_data.yaml, ELN
+        archive, README.md)."""
+        with self.lock:
+            fl = list(self.files.values())
+        data = [f for f in fl if not f["name"].lower().endswith(self.SIDE_FILES)]
+        nx = [f for f in data if f.get("format") == "NeXus" and "NXem" in str(f.get("note"))]
+        return nx, [f for f in data if f not in nx]
+
+    @property
+    def is_transfer(self):
+        """Only NXem files (and the side files of their data set) in tab 1: they are moved as they are."""
+        nx, other = self.nxem_files()
+        return bool(nx) and not other
+
+    def _after_inspect(self):
+        """When all files of tab 1 are inspected and they are NXem files: their metadata into tab 2 and the authors
+        into tab 4 (empty fields only), and tab 4 set up for a transfer (another Oasis, no conversion)."""
+        with self.lock:
+            if not all(f["ready"] for f in self.files.values()):
+                return
+            names = tuple(sorted(self.files))
+        if names == getattr(self, "_transfer_seen", None):
+            return
+        self._transfer_seen = names
+        nx, other = self.nxem_files()
+        if nx and not other:
+            n = self._meta_from_nxem(nx)
+            self._set_transfer(True)
+            self.log(f"{len(nx)} NXem file(s): {n} value(s) of their metadata put into empty fields of tabs 2 and "
+                     "4; tab 4 is set up to transfer them to another Oasis without conversion")
+        else:
+            self._set_transfer(False)
+
+    def _meta_from_nxem(self, nx):
+        cur = self.get_meta()
+        before = json.dumps(cur, sort_keys=True, default=str)
+        with self.lock:
+            side = [f for f in self.files.values() if f["name"].lower().endswith(("eln_data.yaml", ".archive.yaml"))]
+        for f in side:                       # the eln_data.yaml / ELN archive of the data set: the fullest record
+            try:
+                with open(f["path"], encoding="utf-8") as fh:
+                    d = yaml.safe_load(fh) or {}
+                new = elnm.meta_from_archive(d, resolve=self._archive_resolver(f)) if "data" in d \
+                    else md.from_eln_data(d)
+                cur = md.merge(cur, new)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"{f['name']}: {e}")
+        for f in nx:
+            try:
+                cur = md.merge(cur, md.from_nxem(f["path"]))
+            except Exception as e:  # noqa: BLE001
+                self.log(f"{f['name']}: {e}")
+        self.set_meta(cur)
+        after = json.loads(json.dumps(cur, sort_keys=True, default=str))
+        old = json.loads(before)
+        return sum(1 for sec in ("entry", "sample", "instrument", "project") for k, v in (after.get(sec) or {}).items()
+                   if v and v != (old.get(sec) or {}).get(k)) + max(0, len([u for u in after.get("users") or []
+                                                                             if any(u.values())]) -
+                                                                    len([u for u in old.get("users") or []
+                                                                         if any(u.values())]))
+
+    def _set_transfer(self, on):
+        """Tab 4 for a transfer of NXem files (another Oasis, no conversion), or back to what it was before."""
+        w_conv = getattr(self, "w_conv", None)
+        if w_conv is None:
+            return
+        t = self.target
+        if on and not getattr(self, "_transfer_prev", None):
+            self._transfer_prev = (t.w_where.value, w_conv.value)
+            t.w_where.value, w_conv.value = "other", "none"
+            self._orig_state()
+            self.w_transfer_note.value = (
+                "<div style='padding:3px 8px;background:#e8f5e9;border:1px solid #c8e6c9;font-size:13px'>"
+                "<b>Transfer:</b> tab 1 holds NXem files, so they are copied as they are (no conversion) to another "
+                "Oasis, with an updated ELN entry and README. Connect to that Oasis below, or choose 'the same NOMAD' "
+                "to only update the metadata.</div>")
+        elif not on and getattr(self, "_transfer_prev", None):
+            if (t.w_where.value, w_conv.value) == ("other", "none"):     # not changed by the user since
+                t.w_where.value, w_conv.value = self._transfer_prev
+            self._transfer_prev = None
+            self.w_transfer_note.value = ""
+            self._orig_state()
 
     def _apply_file_hints(self):
         with self.lock:
@@ -1441,6 +1529,7 @@ class App:
         self.w_retry_box = W.HBox([W.HTML("<b>conversion not finished:</b>", layout=_L(width="190px")),
                                    self.w_retry_local, self.w_retry_action], layout=_L(display="none"))
         self.w_push_status = W.HTML()
+        self.w_transfer_note = W.HTML()
         self.w_steps = W.HTML()
         self.steps = StepProgress(self.w_steps)
         self.w_result = W.HTML()
@@ -1449,7 +1538,7 @@ class App:
                               W.HBox([lab("<b>original data</b>"), self.w_orig, self.w_orig_name, self.w_orig_note]),
                               W.HBox([lab("<b>ELN</b>"), self.w_schema]),
                               W.HBox([lab("<b>co-authors</b>"), self.w_coauthors])]
-        ui = W.VBox([t.box,
+        ui = W.VBox([self.w_transfer_note, t.box,
                      W.HBox([lab("<b>NXem conversion</b>"), self.w_conv,
                              W.VBox([W.HTML("<small>files up to (GB)</small>"), self.w_max_gb])]),
                      W.HBox([lab(""), W.HTML("<small>if the NOMAD worker needs longer than</small>"),
@@ -1468,6 +1557,13 @@ class App:
 
     def _orig_state(self):
         """The originals must be uploaded for the conversion on NOMAD and without conversion."""
+        transfer = self.w_conv.value == "none" and self.is_transfer
+        self.w_push.description = "Transfer to NOMAD" if transfer else "Upload to NOMAD"
+        if transfer:
+            self.w_orig.value, self.w_orig.disabled = True, True
+            self.w_orig_note.value = ("<small style='color:#777'>transfer: the NXem files go into the data-set "
+                                      "folder itself</small>")
+            return
         local = self.w_conv.value == "local"
         if not local:
             self.w_orig.value = True
@@ -1600,6 +1696,8 @@ class App:
         if getattr(self, "_copy_nomad", False) and not in_nomad:     # results go elsewhere: upload those files too
             files = [{k: v for k, v in f.items() if k not in ("nomad_path", "nomad_upload")} for f in files]
         orig = self.w_orig_name.value.strip().strip("/") or ORIGINALS if self.w_orig.value else ""
+        if (conversion or self.w_conv.value) == "none" and self.is_transfer:
+            orig = ""                    # a transfer of NXem files: no folder of original data
         if in_nomad:                                     # retry: the data files are already in the project
             files = [dict(f, nomad_path=in_nomad[f["name"]]) if f["name"] in in_nomad else f for f in files]
         rename, readmes = {}, {}
@@ -1628,7 +1726,7 @@ class App:
         gen = f"EMingest {__version__}"
         cand = {"README.md": naming.readme(meta, rows, folder, self.naming_codes(), self._kb_naming(),
                                            originals=orig, generator=gen,
-                                           nxs=(self.w_conv.value != "none"))}
+                                           nxs=(self.w_conv.value != "none" or self.is_transfer))}
         if orig:
             cand[f"{orig}/README.md"] = naming.readme(meta, rows, f"{folder}/{orig}", self.naming_codes(),
                                                       self._kb_naming(), generator=gen, kind="originals")
@@ -2059,6 +2157,42 @@ class _AppContext(assistant.Context):
 
     def select_project(self, upload_id, new_name=""):
         self.app.source.select_project(None if upload_id == NEW else upload_id, new_name)
+
+    # ---- transfer to another NOMAD
+    def is_transfer(self):
+        self.app.wait_inspected(timeout=60)
+        return self.app.is_transfer
+
+    def set_transfer(self, on=True):
+        a, t = self.app, self.app.target
+        if on:
+            if not getattr(a, "_transfer_prev", None):
+                a._transfer_prev = (t.w_where.value, a.w_conv.value)
+            t.w_where.value, a.w_conv.value = "other", "none"
+        else:
+            a._set_transfer(False)
+
+    def target_instances(self):
+        d = self.app.target.dest
+        return [(str(lbl), v) for lbl, v in d.w_inst.options if v != THIS]
+
+    def set_target(self, value, url=""):
+        d = self.app.target.dest
+        if value == CUSTOM:
+            d.w_custom.value = url
+        d.w_inst.value = value
+
+    def target_status(self):
+        d = self.app.target.dest
+        who = (d.me or {}).get("name") or (d.me or {}).get("username") or ""
+        return d.signed_in, d._inst_label() + (f" ({who})" if who else "")
+
+    def target_projects(self):
+        d = self.app.target.dest
+        return [(v, str(lbl)) for lbl, v in d.w_proj.options if v not in (NEW, OTHER, None)]
+
+    def select_target_project(self, upload_id, new_name=""):
+        self.app.target.dest.select_project(None if upload_id == NEW else upload_id, new_name)
 
     def upload(self):
         a = self.app

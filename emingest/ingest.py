@@ -88,7 +88,11 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
     if ".." in originals.split("/"):
         raise ValueError("invalid name of the folder for the original data")
     data = [f for f in files if not f["name"].lower().endswith(META_SUFFIXES)]
-    if conversion != "local" and not originals and any(not f.get("nomad_path") for f in data):
+    def at_top(f):
+        """NeXus files without conversion (a transfer): into the data-set folder itself, like converted ones."""
+        return conversion == "none" and f["name"].lower().endswith(formats.NEXUS_SUFFIXES)
+
+    if conversion != "local" and not originals and any(not f.get("nomad_path") and not at_top(f) for f in data):
         raise ValueError("the original data must be uploaded for the conversion on NOMAD (or without conversion)")
 
     rename = {p: n for p, n in (rename or {}).items() if n}
@@ -102,6 +106,8 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
         """Path of the data file in the upload ('' if it is not uploaded)."""
         if f.get("nomad_path"):
             return f["nomad_path"].strip("/")
+        if at_top(f):
+            return _join(folder, new_name(f))
         return _join(folder, originals, new_name(f)) if originals else ""
 
     def note(f):
@@ -111,7 +117,8 @@ def build_dataset(files, meta, name, folder, out, schema="plugin", conversion="n
                   shape=f.get("shape"), size=f.get("size"), note=note(f), uploaded=bool(in_upload(f)))
              for f in data]
     paths = elnm.write_eln(out, name, meta, flist, prefix=folder, schema=schema)
-    items = [(f["path"], _join(originals, new_name(f))) for f in data if originals and not f.get("nomad_path")]
+    items = [(f["path"], new_name(f) if at_top(f) else _join(originals, new_name(f))) for f in data
+             if (originals or at_top(f)) and not f.get("nomad_path")]
     for rel, text in (readmes or {}).items():
         if ".." in rel.split("/") or (rel.split("/")[0] == originals and not originals):
             continue

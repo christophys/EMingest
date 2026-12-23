@@ -349,7 +349,13 @@ def merge(meta, other, overwrite=False):
     for u in other.get("users") or []:
         if u.get("source_operator") and any(same_person(u["source_operator"], x) for x in out["users"]):
             continue                            # the operator of a file, already given (perhaps with full name)
-        if (u.get("name") or "").strip().lower() not in have and any(_filled(x) for x in u.values()):
+        key = (u.get("name") or "").strip().lower()
+        if key and key in have:                 # the same person: fill in what is missing (e-mail, ORCID ...)
+            x = next(x for x in out["users"] if (x.get("name") or "").strip().lower() == key)
+            for k, v in u.items():
+                if _filled(v) and (overwrite or not _filled(x.get(k))):
+                    x[k] = v
+        elif any(_filled(x) for x in u.values()):
             out["users"].append(dict(u))
     out["users"] = out["users"] or [{}]
     out["tags"] = list(dict.fromkeys(list(out.get("tags") or []) + list(other.get("tags") or [])))
@@ -498,7 +504,7 @@ def from_nxem(path):
         for k in e:
             g = e[k]
             if isinstance(g, h5py.Group) and g.attrs.get("NX_class") in (b"NXuser", "NXuser"):
-                u = {kk: str(txt(g, kk)) for kk in ("name", "affiliation", "role") if txt(g, kk)}
+                u = {kk: str(txt(g, kk)) for kk in ("name", "affiliation", "role", "email") if txt(g, kk)}
                 orc = txt(g, "ORCID") or txt(g, "identifier_orcid") or txt(g, "orcid") or txt(g, "identifier")
                 if orc:
                     u["orcid"] = norm_orcid(orc) or str(orc)

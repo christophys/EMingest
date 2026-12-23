@@ -451,3 +451,40 @@ def test_app_upload_into_another_nomad(mock, tem_files, tmp_path):
         assert app.store.get("authors")[0]["name"]
     finally:
         other.server.shutdown()
+
+
+def test_transfer_of_nxem_files_to_another_nomad(mock, tmp_path):
+    """NXem files of one NOMAD (tab 1) moved to another NOMAD without conversion: metadata from the files (updated on
+    the way), the files in the data-set folder itself, a new ELN entry, no folder of original data."""
+    import h5py
+
+    from mocks import _nxem, _wait
+
+    from emingest import metadata as md
+    other = MockNomad()
+    try:
+        app = App(work_dir=str(tmp_path / "w"), server_mode=False, nomad_url=mock.url, token=TOKEN)
+        assert app.connect()
+        app.add_local(_nxem(str(tmp_path / "scan1.nxs")))
+        assert app.wait_inspected()
+        assert _wait(lambda: app.w_conv.value == "none" and app.target.w_where.value == "other")
+        m = app.get_meta()
+        m["entry"]["experiment_alias"] = "BTO/STO interface, HRSTEM (re-evaluated)"     # updated on the way
+        _fill(app, md.merge(full_meta(), m, overwrite=True))
+        app.w_naming.value = False
+        t = app.target
+        assert t.dest.connect(url=other.url, token=TOKEN)
+        t.dest.select_project(None, "transferred")
+        t.w_folder.value = "EM/transfer"
+        app.push()
+        assert "✔" in app.w_push_status.value, app.w_push_status.value
+        uid = next(u for u in other.uploads if u != "U1")
+        up = other.uploads[uid]
+        assert "EM/transfer/scan1.nxs" in up and not any("original_data" in p for p in up), sorted(up)
+        assert any(p.startswith("EM/transfer/") and p.endswith(".archive.yaml") for p in up)
+        eln = next(v for p, v in up.items() if p.startswith("EM/transfer/") and p.endswith("eln_data.yaml"))
+        assert b"re-evaluated" in eln
+        with h5py.File(str(tmp_path / "scan1.nxs")) as f:                # the NXem file itself is not changed
+            assert f["entry1/sample/name"][()] in (b"STO lamella 12", "STO lamella 12")
+    finally:
+        other.server.shutdown()

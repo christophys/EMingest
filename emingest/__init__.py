@@ -25,4 +25,4 @@ hpc        where a job runs: SLURM cluster over SSH (hpc_ssh) or a Galaxy server
 browserstore settings remembered in the browser (cookies; never tokens)
 app        the GUI (Jupyter / Voila / Solara / NOMAD dashboard)
 """
-__version__ = "0.9.6"
+__version__ = "0.9.7"
