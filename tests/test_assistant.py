@@ -140,7 +140,7 @@ def test_dialog_without_language_model(mock, tmp_path):
     assert app.source.w_proj.value == "U1" and ch.step == "files"
     ch.step = "composition"
     ch.say("SrTiO3")                                                 # a formula is recognised without the model
-    assert app.get_meta()["sample"]["chemical_formula"] == "SrTiO3" and ch.llm_ok is False
+    assert app.get_meta()["sample"]["chemical_formula"] == "SrTiO3" and ch.llm_ok is None     # model not even tried
     ch.step = "composition"
     ch.say("resin-embedded lung tissue")                             # knowledge base: biological tissue
     m = app.get_meta()
@@ -247,6 +247,8 @@ def test_chatbot_transfer_dialog(mock, tmp_path):
     out = ch.start()
     assert "transfer" in out[-1]["html"] and out[-1]["choices"][0][1] == "__transfer__"
     ch.choose("__transfer__")
+    assert ch.step == "t_what"
+    ch.choose("__files__")
     assert ch.step == "t_files" and "1 NXem file" in ch.history[-1]["html"]
     ch.choose(assistant.YES)
     assert ch.step == "t_oasis"
@@ -282,3 +284,86 @@ def test_chatbot_help_and_secrets(mock, tmp_path):
     assert assistant.looks_like_secret("A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6")
     assert not assistant.looks_like_secret("https://nomad.example.org/backend/api/v1/uploads")
     assert not assistant.looks_like_secret("0000-0002-1825-0097")
+
+
+def test_conflicting_metadata_of_the_files_is_not_filled_in(mock, tmp_path):
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    assert app.connect()
+    app.add_local(_nxem(str(tmp_path / "a.nxs"), sample="lamella A"))
+    app.add_local(_nxem(str(tmp_path / "b.nxs"), sample="lamella B"))
+    app.wait_inspected()
+    assert _wait(lambda: app.is_transfer and app.w_conv.value == "none")
+    m = app.get_meta()
+    assert m["sample"].get("name", "") == ""                         # the files disagree: not filled in
+    assert m["sample"]["identifier_sample"] == "S-12"               # they agree: filled in
+    assert m["entry"]["experiment_alias"] == "BTO/STO interface, HRSTEM"
+    assert "Sample name" in app.conflict_labels() or any("ample" in x for x in app.conflict_labels())
+    assert "Conflicting metadata" in app.w_transfer_note.value
+    ch = app.chat
+    ch.llm = None
+    ch.start()
+    ch.choose("__transfer__")
+    ch.choose("__files__")
+    assert "disagree" in ch.history[-1]["html"]
+
+
+def test_rules_read_answers_without_a_language_model():
+    from emingest import rules
+    assert rules.composition("a BaTiO3 film on SrTiO3, FIB lamella") == {
+        "components": [{"name": "film", "chemical_formula": "BaTiO3"},
+                       {"name": "substrate", "chemical_formula": "SrTiO3"}],
+        "atom_types": "Ba, Ti, O, Sr", "physical_form": "lamella"}
+    assert rules.composition("NaCl crystals, imaged in HAADF")["chemical_formula"] == "NaCl"
+    t = rules.times("20.11.2026 10:00-16:30")
+    assert t["start_time"].startswith("2026-11-20T10:00") and t["end_time"].startswith("2026-11-20T16:30")
+    i = rules.instrument("JEOL ARM200F at 200 kV in room 1.07")
+    assert i["vendor"] == "JEOL" and i["model"] == "ARM200F" and i["voltage_kV"] == 200 and i["location"] == "room 1.07"
+    assert rules.instrument("Zeiss GeminiSEM 500")["type"] == "sem"
+    p = rules.preparation("FIB lift-out on 18 Nov 2026, about 40 nm")
+    assert p["preparation_date"] == "2026-11-18" and p["thickness_nm"] == 40
+    assert rules.person("Max Mustermann, operator, max@uni.de") == {"email": "max@uni.de", "role": "operator",
+                                                                    "name": "Max Mustermann"}
+
+
+def test_chatbot_answers_help_questions_without_a_language_model(mock, tmp_path):
+    app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+    ch = app.chat
+    ch.llm = assistant.LLM(url="http://127.0.0.1:9/none", timeout=2)          # not reachable
+    ch.start()
+    out = ch.say("how do I get an API token?")
+    assert "uploads:write" in out[1]["html"] and ch.llm_ok is None              # the model was not asked
+    out = ch.say("how can I share the project with colleagues?")
+    assert "co-authors" in out[1]["html"]
+
+
+def test_whole_project_transfer_with_the_chatbot(mock, tmp_path):
+    from mocks import MockNomad
+    mock.uploads["U1"] = {"EM/ds1/a.nxs": b"N" * 1000, "EM/ds1/ds1.archive.yaml": b"data: {}\n",
+                          "EM/ds1/original_data/a.dm4": b"D" * 3000, "README.md": b"# project\n"}
+    other = MockNomad()
+    try:
+        app = App(work_dir=str(tmp_path / "w"), nomad_url=mock.url, token=TOKEN)
+        assert app.connect()
+        ch = app.chat
+        ch.llm = None
+        ch.start()
+        ch.choose("__transfer__")
+        ch.choose("__project__")
+        assert ch.step == "t_src"
+        ch.choose("U1")
+        assert app.source.upload_id == "U1" and ch.step == "t_oasis"            # tab 1 follows the chatbot
+        ch.say(other.url)
+        assert app.target.dest.w_custom.value == other.url                        # tab 4 follows the chatbot
+        app.target.dest.w_token.value = TOKEN
+        assert _wait(lambda: app.target.dest.signed_in)
+        ch.choose(assistant.YES)
+        assert ch.step == "t_dest" and ch.history[-1]["choices"][0][1] == "__new__"
+        ch.choose("__new__")
+        assert ch.step == "t_psummary" and "4 file(s)" in ch.history[-1]["html"]
+        app.transfer_project()                                                    # what "⇄ Transfer" starts
+        uid = next(u for u in other.uploads if u != "U1")
+        assert set(other.uploads[uid]) == set(mock.uploads["U1"])                # same files, same folders
+        assert other.uploads[uid]["EM/ds1/original_data/a.dm4"] == b"D" * 3000
+        assert "project transferred" in app.w_push_status.value
+    finally:
+        other.server.shutdown()

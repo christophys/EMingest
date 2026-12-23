@@ -31,6 +31,7 @@ import urllib.request
 import yaml
 
 from . import metadata as md
+from . import rules
 from . import richtext
 
 DEFAULT_LLM_URL = "https://llm3-compute.cms.hu-berlin.de/v1/chat/completions"
@@ -369,6 +370,21 @@ class Context:
     def select_target_project(self, upload_id, new_name=""):
         pass
 
+    def conflicts(self):                        # labels of fields on which the files to transfer disagree
+        return []
+
+    def project_summary(self, upload_id):       # (number of files, bytes) of a project of tab 1's NOMAD
+        return None
+
+    def project_name(self, upload_id):
+        return upload_id
+
+    def source_label(self):                     # the NOMAD of tab 1
+        return ""
+
+    def transfer_project(self):                 # start the transfer of the whole project of tab 1; status text
+        return ""
+
 
 HELP = {
     "token": (
@@ -467,7 +483,38 @@ class Assistant:
         return t.endswith("?") and len(t) > 3 or bool(re.match(
             r"^(what|why|how|which|where|who|when|do i|should|can i|is it|was|wie|warum|welche|wo|soll)\b", t))
 
+    PRECISE = {"start_time", "end_time", "preparation_date", "thickness_nm", "voltage_kV", "orcid", "email",
+               "chemical_formula", "components", "atom_types"}
+
+    def _read(self, kind, text, instruction, keys, wanted, context=""):
+        """Fields of a free answer: the rules of :mod:`emingest.rules` first; the language model only for long answers
+        or what the rules left open (its values fill the gaps; dates, numbers, ORCID and formulas from the rules
+        win).  Returns {} if nothing could be read."""
+        r = {k: v for k, v in (getattr(rules, kind)(text) or {}).items() if v not in (None, "", [])}
+        if rules.is_simple(text, r, wanted) or not self.llm or self.llm_ok is False:
+            self.used_llm = False
+            return r
+        d = self._llm_extract(instruction, text, keys, context=context) or {}
+        self.used_llm = bool(d)
+        for k, v in r.items():
+            if k in self.PRECISE or d.get(k) in (None, "", []):
+                d[k] = v
+        return d
+
+    def help_topic(self, text):
+        """The help text that answers a question about tokens, logging in, projects or transfers (no model needed)."""
+        t = str(text).lower()
+        for key, pat in (("token", r"\btoken|api[- ]key|schlüssel"), ("transfer", r"transfer|übertrag|move .* oasis|copy .* oasis"),
+                         ("login", r"log ?in|sign(ed)? in|anmeld|password|passwort|account"),
+                         ("projects", r"\bproject|\bupload\b|share|sharing|publish|co-?author|member|teilen")):
+            if re.search(pat, t):
+                return key
+        return None
+
     def answer(self, question):
+        topic = self.help_topic(question)
+        if topic:
+            return HELP[topic][1]
         ctx = self.kb.search(question + " " + (self.step or ""))
         if self.llm and self.llm_ok is not False:
             try:
@@ -550,11 +597,38 @@ class Assistant:
         if step == "help":
             return [self._bot("What can I help you with?", [(lbl, k) for k, (lbl, _t) in HELP.items()] +
                               [("↩ Back", "__back__")])]
+        if step == "t_what":
+            ch = [("📄 NXem files of a data set", "__files__"), ("📦 A whole project", "__project__")]
+            return [self._bot("What do you want to transfer? <b>NXem files</b> are copied with a new ELN entry and "
+                              "README (you can update the metadata on the way); a <b>whole project</b> is copied "
+                              "with all its files and folders exactly as it is.", ch)]
+        if step == "t_src":
+            ch = [(f"📁 {n or uid}", uid) for uid, n in self.ctx.projects()[:8]]
+            src = self.ctx.source_label()
+            return [self._bot(f"Which project{' of ' + _esc(src) if src else ''} do you want to transfer?"
+                              + ("" if ch else " (connect to that NOMAD in tab 1 first)"), ch)]
+        if step == "t_dest":
+            name = self.ctx.project_name(getattr(self, "src_project", "")) or "the project"
+            ch = [(f"➕ New project “{name}”", "__new__")] + \
+                 [(f"📁 {n or uid}", uid) for uid, n in self.ctx.target_projects()[:7]]
+            return [self._bot("Into which project of that Oasis? Usually a new one with the same name.", ch)]
+        if step == "t_psummary":
+            uid = getattr(self, "src_project", "")
+            info = self.ctx.project_summary(uid)
+            size = (f"{info[0]} file(s), {info[1] / 1e6:.1f} MB" if info else "all its files")
+            ok, dest = self.ctx.target_status()
+            return [self._bot(f"Ready: project <b>{_esc(self.ctx.project_name(uid))}</b> ({size}) from "
+                              f"{_esc(self.ctx.source_label())} to {_esc(dest)}. Files and folders are copied as "
+                              "they are, ELN entries and README files included; nothing is converted and no metadata "
+                              "are changed.", [("⇄ Transfer the project", "__go__"), ("✎ Change", "__change__")])]
         if step == "t_files":
             if self.ctx.is_transfer():
                 n = sum(1 for f in self.ctx.files() if f.get("format") == "NeXus")
+                cf = self.ctx.conflicts()
+                note = (f" They disagree on <b>{_esc(', '.join(cf))}</b>: I have left these fields empty, so that "
+                        f"every file keeps its own value." if cf else "")
                 return self._confirm(step, f"I see {n} NXem file(s) in tab 1. I have put their metadata into tab 2 "
-                                           f"and the authors into tab 4. Transfer these?", True)
+                                           f"and the authors into tab 4.{note} Transfer these?", True)
             return [self._bot("Load the NXem files of the data sets in tab 1: choose them in the NOMAD project they "
                               "are in (with their eln_data.yaml, if there is one), or drop them from your computer. "
                               "Tell me when they are there.", [("✔ The files are added", YES)])]
@@ -740,6 +814,9 @@ class Assistant:
     def _summary(self):
         m = self._meta()
         req, rec = md.check(m)
+        if getattr(self, "transfer", False):                # conflicting fields stay as they are in the files
+            cf = self.ctx.conflicts()
+            req, rec = [r for r in req if r not in cf], [r for r in rec if r not in cf]
         rows = [("Session", m["entry"].get("experiment_alias")),
                 ("Recorded", " – ".join(_fmt_time(x) for x in (m["entry"].get("start_time"),
                                                                m["entry"].get("end_time")) if x)),
@@ -753,8 +830,9 @@ class Assistant:
                 ("People", ", ".join(u.get("name", "") for u in m.get("users") or [] if u.get("name"))),
                 ("Files", str(len(self.ctx.files()))),
                 ("Transfer to", self.ctx.target_status()[1] if getattr(self, "transfer", False) else ""),
+                ("Kept as in the files", ", ".join(self.ctx.conflicts()) if getattr(self, "transfer", False) else ""),
                 ("Folder", (self.ctx.naming_preview() or ([], ""))[1])]
-        rows = [r for r in rows if r[0] != "Transfer to" or r[1]]
+        rows = [r for r in rows if r[0] not in ("Transfer to", "Kept as in the files") or r[1]]
         t = "".join(f"<tr><td style='padding:1px 8px 1px 0;color:#555'>{_esc(a)}</td><td>{_esc(b or '–')}</td></tr>"
                     for a, b in rows)
         msg = f"Here is what I have:<table style='font-size:13px'>{t}</table>"
@@ -804,14 +882,39 @@ class Assistant:
         if step == "task":
             if val == "__transfer__" or (typed and re.search(r"transfer|übertrag|another oasis|other oasis", str(val),
                                                              re.I)):
-                self.transfer = True
                 self.ctx.set_transfer(True)
-                return [self._bot("A transfer: the data sets are copied as they are (no conversion) to another "
-                                  "Oasis, with an updated ELN entry and README.")] + self._goto("t_files")
+                return self._goto("t_what")
             self.transfer = False
             if self.ctx.is_transfer():
                 self.ctx.set_transfer(False)
             return self._goto("project")
+        if step == "t_what":
+            if val == "__project__" or (typed and re.search(r"project|projekt|whole|all", str(val), re.I)):
+                self.transfer = "project"
+                return self._goto("t_src")
+            self.transfer = True
+            return [self._bot("A transfer of NXem files: they are copied as they are (no conversion) to another "
+                              "Oasis, with an updated ELN entry and README.")] + self._goto("t_files")
+        if step == "t_src":
+            if val not in {u for u, _n in self.ctx.projects()}:
+                return [self._bot("Please choose one of the projects.")] + self._ask(step)
+            self.src_project = val
+            self.ctx.select_project(val)
+            return self._goto("t_oasis")
+        if step == "t_dest":
+            if val == "__new__":
+                self.ctx.select_target_project("__new__", new_name=self.ctx.project_name(self.src_project))
+            elif val in {u for u, _n in self.ctx.target_projects()}:
+                self.ctx.select_target_project(val)
+            else:
+                return self._ask(step)
+            return self._goto("t_psummary")
+        if step == "t_psummary":
+            if val == "__go__":
+                return [self._bot(self.ctx.transfer_project() or "The transfer has started.")]
+            if val == "__change__":
+                return self._goto("t_src")
+            return self._ask(step)
         if step == "t_files":
             if val in (YES, True) or typed:
                 if not self.ctx.files():
@@ -837,7 +940,7 @@ class Assistant:
             if not ok:
                 return [self._bot("I am not connected to that Oasis yet. Check the address and the token in tab 4 "
                                   "and press connect.")] + self._ask(step)
-            return self._goto("t_project")
+            return self._goto("t_dest" if getattr(self, "transfer", None) == "project" else "t_project")
         if step == "t_project":
             if val == "__new__" or (typed and val not in {u for u, _n in self.ctx.target_projects()}):
                 name = "" if val == "__new__" else str(val)
@@ -898,8 +1001,9 @@ class Assistant:
     def _h_times(self, val, typed, m):
         if val == YES:
             return self._goto("instrument")
-        d = self._llm_extract("Times as ISO 8601 (YYYY-MM-DDTHH:MM) in local time; today is "
-                              f"{dt.datetime.now().astimezone().date().isoformat()}.", val, ["start_time", "end_time"])
+        d = self._read("times", val, "Times as ISO 8601 (YYYY-MM-DDTHH:MM) in local time; today is "
+                       f"{dt.datetime.now().astimezone().date().isoformat()}.", ["start_time", "end_time"],
+                       ["start_time"])
         if not d:
             parts = re.split(r"\s+(?:to|bis|-|–)\s+", str(val), maxsplit=1)
             d = {"start_time": md.to_iso(parts[0])}
@@ -926,10 +1030,10 @@ class Assistant:
             self._update("instrument", ins)
             return [self._bot(f"Microscope: <b>{_esc(instrument_label(o))}</b>.")] + self._goto("sample_name")
         keys = ["name", "vendor", "model", "type", "emitter_type", "voltage_kV", "location"]
-        d = self._llm_extract("type is one of tem, sem, fib. emitter_type is one of 'cold field emitter', "
-                              "'Schottky field emitter', 'thermionic (LaB6)', 'thermionic (W)'. voltage_kV is a "
-                              "number in kV.", val, keys, context=self.kb.search(val))
-        if d is None:
+        d = self._read("instrument", val, "type is one of tem, sem, fib. emitter_type is one of 'cold field emitter', "
+                       "'Schottky field emitter', 'thermionic (LaB6)', 'thermionic (W)'. voltage_kV is a "
+                       "number in kV.", keys, ["vendor", "model"], context=self.kb.search(val))
+        if not d:
             d = {"name": val}
         if d.get("voltage_kV") is not None:
             try:
@@ -961,11 +1065,11 @@ class Assistant:
         text = str(val)
         st = self.kb.sample_type_for(text)
         keys = ["chemical_formula", "atom_types", "components", "physical_form"]
-        d = self._llm_extract(
+        d = self._read("composition", text,
             "chemical_formula: one formula in Hill-like notation (e.g. SrTiO3) only if the specimen is a single "
             "compound; atom_types: comma-separated element symbols of everything in it; components: a list of "
             "{name, chemical_formula} for layers / phases (e.g. film and substrate); physical_form: one of "
-            + ", ".join(PHYSICAL_FORMS) + ".", text, keys, context=self.kb.search(text))
+            + ", ".join(PHYSICAL_FORMS) + ".", keys, ["atom_types"], context=self.kb.search(text))
         if not d:
             d = {}
             if re.fullmatch(r"\s*([A-Z][a-z]?\d*(\.\d+)?)+\s*", text):
@@ -1017,10 +1121,11 @@ class Assistant:
     def _h_preparation(self, val, typed, m):
         if val == YES:
             return self._goto("description")
-        d = self._llm_extract("preparation_date: ISO date (YYYY-MM-DD) if the answer gives one, today is "
-                              f"{dt.datetime.now().astimezone().date().isoformat()}; history: the preparation in one or two clear "
-                              "sentences; thickness_nm: the thickness in nm if given.", val,
-                              ["preparation_date", "history", "thickness_nm"], context=self.kb.search(val))
+        d = self._read("preparation", val, "preparation_date: ISO date (YYYY-MM-DD) if the answer gives one, today is "
+                       f"{dt.datetime.now().astimezone().date().isoformat()}; history: the preparation in one or two "
+                       "clear sentences; thickness_nm: the thickness in nm if given.",
+                       ["preparation_date", "history", "thickness_nm"], ["history", "preparation_date"],
+                       context=self.kb.search(val))
         d = d or {"history": val}
         upd = {"history": richtext.from_text(str(d.get("history") or val))}
         if d.get("preparation_date") and md.to_iso(d["preparation_date"]):
@@ -1056,8 +1161,9 @@ class Assistant:
             return self._goto(self._next("users"))
         if val == "__add__":
             return [self._bot("Who else? (name, and ORCID if you know it)")]
-        d = self._llm_extract("name: full name of the person; orcid: the ORCID iD if given; role: e.g. operator, "
-                              "sample preparation, principal investigator.", val, ["name", "orcid", "role"])
+        d = self._read("person", val, "name: full name of the person; orcid: the ORCID iD if given; email: the e-mail "
+                       "address if given; role: e.g. operator, sample preparation, principal investigator.",
+                       ["name", "orcid", "email", "role"], ["name"])
         if not d:
             orcid = re.search(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", str(val))
             d = {"name": re.sub(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", "", str(val)).strip(" ,;"),

@@ -443,24 +443,36 @@ class App:
             self._set_transfer(False)
 
     def _meta_from_nxem(self, nx):
-        cur = self.get_meta()
-        before = json.dumps(cur, sort_keys=True, default=str)
+        """Metadata of the NXem files (and of the eln_data.yaml / ELN archives next to them) into the empty fields of
+        tabs 2 and 4.  A field on which they disagree is a conflict: it is not filled (and not required for the
+        transfer), so that every file keeps its own value."""
+        records = []
         with self.lock:
             side = [f for f in self.files.values() if f["name"].lower().endswith(("eln_data.yaml", ".archive.yaml"))]
-        for f in side:                       # the eln_data.yaml / ELN archive of the data set: the fullest record
+        for f in side:                       # the eln_data.yaml / ELN archive of a data set: the fullest record
             try:
                 with open(f["path"], encoding="utf-8") as fh:
                     d = yaml.safe_load(fh) or {}
-                new = elnm.meta_from_archive(d, resolve=self._archive_resolver(f)) if "data" in d \
-                    else md.from_eln_data(d)
-                cur = md.merge(cur, new)
+                records.append(elnm.meta_from_archive(d, resolve=self._archive_resolver(f)) if "data" in d
+                               else md.from_eln_data(d))
             except Exception as e:  # noqa: BLE001
                 self.log(f"{f['name']}: {e}")
         for f in nx:
             try:
-                cur = md.merge(cur, md.from_nxem(f["path"]))
+                records.append(md.from_nxem(f["path"]))
             except Exception as e:  # noqa: BLE001
                 self.log(f"{f['name']}: {e}")
+        merged, conflicts = md.combine(records)
+        self._conflicts = conflicts
+        cur = self.get_meta()
+        for (sec, key), v in (getattr(self, "_auto_filled", None) or {}).items():
+            if (cur.get(sec) or {}).get(key) == v:          # filled from earlier files, not edited since: again
+                cur[sec][key] = ""
+        before = json.dumps(cur, sort_keys=True, default=str)
+        cur = md.merge(cur, merged)
+        self._auto_filled = {(sec, k): v for sec in ("entry", "project", "sample", "instrument")
+                             for k, v in (cur.get(sec) or {}).items()
+                             if v not in (None, "") and v != (json.loads(before).get(sec) or {}).get(k)}
         self.set_meta(cur)
         after = json.loads(json.dumps(cur, sort_keys=True, default=str))
         old = json.loads(before)
@@ -470,21 +482,29 @@ class App:
                                                                     len([u for u in old.get("users") or []
                                                                          if any(u.values())]))
 
+    def conflict_labels(self):
+        lab = {(f[0], f[1]): f[2] for f in md.FIELDS}
+        return [lab.get(c, f"{c[0]} {c[1]}") for c in getattr(self, "_conflicts", None) or []]
+
     def _set_transfer(self, on):
         """Tab 4 for a transfer of NXem files (another Oasis, no conversion), or back to what it was before."""
         w_conv = getattr(self, "w_conv", None)
         if w_conv is None:
             return
         t = self.target
-        if on and not getattr(self, "_transfer_prev", None):
-            self._transfer_prev = (t.w_where.value, w_conv.value)
-            t.w_where.value, w_conv.value = "other", "none"
-            self._orig_state()
+        if on:
+            if not getattr(self, "_transfer_prev", None):
+                self._transfer_prev = (t.w_where.value, w_conv.value)
+                t.w_where.value, w_conv.value = "other", "none"
+                self._orig_state()
             self.w_transfer_note.value = (
                 "<div style='padding:3px 8px;background:#e8f5e9;border:1px solid #c8e6c9;font-size:13px'>"
                 "<b>Transfer:</b> tab 1 holds NXem files, so they are copied as they are (no conversion) to another "
                 "Oasis, with an updated ELN entry and README. Connect to that Oasis below, or choose 'the same NOMAD' "
-                "to only update the metadata.</div>")
+                "to only update the metadata." + (
+                    "<br><b>Conflicting metadata</b> in the files, therefore not filled in and not used (each file "
+                    "keeps its own): " + html.escape(", ".join(self.conflict_labels())) if self.conflict_labels()
+                    else "") + "</div>")
         elif not on and getattr(self, "_transfer_prev", None):
             if (t.w_where.value, w_conv.value) == ("other", "none"):     # not changed by the user since
                 t.w_where.value, w_conv.value = self._transfer_prev
@@ -1530,6 +1550,10 @@ class App:
                                    self.w_retry_local, self.w_retry_action], layout=_L(display="none"))
         self.w_push_status = W.HTML()
         self.w_transfer_note = W.HTML()
+        self.w_proj_transfer = W.Button(description="Transfer the project", icon="exchange", layout=_L(width="200px"),
+                                        tooltip="copy the whole project of tab 1 into the NOMAD and project chosen "
+                                                "above (another NOMAD Oasis)")
+        self.w_proj_transfer.on_click(lambda _: threading.Thread(target=self.transfer_project, daemon=True).start())
         self.w_steps = W.HTML()
         self.steps = StepProgress(self.w_steps)
         self.w_result = W.HTML()
@@ -1544,7 +1568,12 @@ class App:
                      W.HBox([lab(""), W.HTML("<small>if the NOMAD worker needs longer than</small>"),
                              self.w_action_limit,
                              W.HTML("<small>min: stop it and convert here (0: wait)</small>")]),
-                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push, self.w_stop]), self.w_steps,
+                     W.HBox([lab(""), self.w_force]), W.HBox([lab(""), self.w_push, self.w_stop]),
+                     W.HBox([lab("<b>whole project</b>"), self.w_proj_transfer,
+                             W.HTML("<small style='color:#777'>all files and folders of the project of tab 1, as they "
+                                    "are (no conversion, metadata unchanged), into the NOMAD and project above"
+                                    "</small>")]),
+                     self.w_steps,
                      self.w_push_status, self.w_result, self.w_retry_box])
         self._orig_state()
         if not self.server_mode:
@@ -1554,6 +1583,51 @@ class App:
                                                         daemon=True).start())
             ui.children = ui.children[:-3] + (W.HBox([lab(""), self.w_push, b_local]),) + ui.children[-2:]
         return ui
+
+    def transfer_project(self):
+        """The whole project of tab 1 into the NOMAD and project of tab 4 (another Oasis): every file with its
+        folder, as it is.  Returns a status text."""
+        from . import transfer
+        if self._busy:
+            return "A transfer or upload is already running."
+        self._busy = True
+        self.w_push.disabled = self.w_proj_transfer.disabled = True
+        sp = self.steps
+        try:
+            src, suid, t = self.source.client, self.source.upload_id, self.target
+            if not src or not suid:
+                raise ValueError("choose the project to transfer in tab 1")
+            if not t.other or not t.dest.signed_in:
+                raise ValueError("choose 'another NOMAD or another project' in tab 4 and connect to the other Oasis "
+                                 "with an API token of that Oasis")
+            if t.dest.client.url == src.url and t.upload_id == suid:
+                raise ValueError("source and destination are the same project")
+            name = (t.dest.w_proj_name.value.strip() if t.new_project else "") or self.source.project_name or suid
+            sp.start([("list", "List the files of the project", 0.2), ("copy", "Copy the files", 5)])
+            sp.begin("list")
+            n, size = transfer.project_summary(src, suid)
+            sp.done("list", f"{n} file(s), {_mb(size)}")
+            sp.begin("copy")
+
+            def prog(done, total, text):
+                sp.update("copy", done / max(total, 1), f"{text} ({_mb(done)} of {_mb(total)})")
+            r = transfer.transfer_project(src, suid, t.dest.client, None if t.new_project else t.upload_id, name,
+                                          work_dir=self.work_dir, progress=prog, stop=self._stop_req.is_set,
+                                          log=self.log)
+            sp.done("copy", f"{r['files']} file(s)")
+            url = t.dest.client.gui_url(r["upload_id"])
+            msg = (f"✔ project transferred: {r['files']} file(s), {_mb(r['bytes'])} → "
+                   f"<a href='{html.escape(url)}' target='_blank'>{html.escape(name)}</a>")
+            self.w_push_status.value = _ok(msg)
+            return msg
+        except (ValueError, NomadError) as e:
+            if sp.steps:
+                sp.fail(detail=str(e)[:200])
+            self.w_push_status.value = _ok(str(e), False)
+            return str(e)
+        finally:
+            self._busy = False
+            self.w_push.disabled = self.w_proj_transfer.disabled = False
 
     def _orig_state(self):
         """The originals must be uploaded for the conversion on NOMAD and without conversion."""
@@ -1799,6 +1873,8 @@ class App:
             raise ValueError("not signed in to the NOMAD of the results: " + ("connect to it in tab 4" if t.other else
                                                                                "NOMAD login or API token in tab 1"))
         req, _rec = md.check(self.get_meta())
+        if self.w_conv.value == "none" and self.is_transfer:      # conflicting fields of a transfer stay empty
+            req = [r for r in req if r not in self.conflict_labels()]
         if req and not self.w_force.value:
             raise ValueError("required metadata missing (tab 2): " + ", ".join(req) +
                              " — fill them in or tick 'upload although required metadata are missing'")
@@ -2193,6 +2269,29 @@ class _AppContext(assistant.Context):
 
     def select_target_project(self, upload_id, new_name=""):
         self.app.target.dest.select_project(None if upload_id == NEW else upload_id, new_name)
+
+    def conflicts(self):
+        return self.app.conflict_labels() if self.app.is_transfer else []
+
+    def project_summary(self, upload_id):
+        from . import transfer
+        try:
+            return transfer.project_summary(self.app.source.client, upload_id)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def project_name(self, upload_id):
+        return dict(self.projects()).get(upload_id) or upload_id
+
+    def source_label(self):
+        return self.app.source._inst_label()
+
+    def transfer_project(self):
+        a = self.app
+        if a._busy:
+            return "A transfer or upload is already running (see below)."
+        threading.Thread(target=a.transfer_project, daemon=True).start()
+        return "The transfer of the project has started; its steps are shown below and in tab 4."
 
     def upload(self):
         a = self.app

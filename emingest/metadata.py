@@ -362,6 +362,39 @@ def merge(meta, other, overwrite=False):
     return out
 
 
+def _norm(v):
+    if isinstance(v, (list, tuple)):
+        return tuple(sorted(_norm(x) for x in v))
+    if isinstance(v, dict):
+        return tuple(sorted((k, _norm(x)) for k, x in v.items()))
+    t = richtext.to_text(v) if isinstance(v, str) and "<" in v else str(v)
+    iso = to_iso(t) if re.match(r"^\d{4}-\d{2}-\d{2}", t.strip()) else ""
+    return iso[:16] if iso else re.sub(r"\s+", " ", t).strip().lower()
+
+
+def combine(records):
+    """Metadata of several files / data sets: (merged, conflicts).  A field filled with different values in two
+    records is a conflict: it is left out of ``merged`` and listed in ``conflicts`` [(section, key)].  Users are
+    collected from all records."""
+    out, conflicts = empty(), []
+    for sec in ("entry", "project", "sample", "instrument", "source"):
+        keys = []
+        for r in records:
+            keys += [k for k in (r.get(sec) or {}) if k not in keys]
+        for k in keys:
+            vals = [(r.get(sec) or {}).get(k) for r in records]
+            vals = [v for v in vals if _filled(v) and not (sec, k) == ("sample", "is_simulation")]
+            if not vals:
+                continue
+            if len({_norm(v) for v in vals}) > 1:
+                conflicts.append((sec, k))
+            else:
+                out.setdefault(sec, {})[k] = vals[0]
+    for r in records:
+        out = merge(out, {"users": r.get("users") or []})
+    return out, conflicts
+
+
 def from_file_hints(infos):
     """Metadata found in the data files (rosettasciio, Nion JSON, OME-TIFF header): high tension, microscope,
     detector, date; from OME also instrument type, sample name (specimen) and the operator as user."""
