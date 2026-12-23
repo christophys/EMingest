@@ -488,6 +488,16 @@ Run the tests with `pytest tests`.
 [inlineHolo](https://github.com/christophys/inlineHolo) (inline electron holography) and
 [fit4DSTEM](https://github.com/christophys/fit4DSTEM) (4D-STEM CBED fitting) are NOMAD dashboards of the same
 kind and can be installed in the same NOMAD.
+[NOMAD_DataAssistant](https://github.com/christophys/NOMAD_DataAssistant) extends EMingest to every technique of
+pynxtools and its plugins (XPS, ARPES, XAS, Raman, ellipsometry, XRD, STM/AFM, atom probe ...), with ELN functions.
+
+### Extending the app
+
+The app finds the modules of the kind of data through attributes that a subclass can replace (also per instance):
+`App.md` (metadata: fields, checks, eln_data.yaml), `App.formats` (inspection), `App.cv` (conversion),
+`App.elnm` (ELN archives), the properties `App.ingest` and `App.naming`, `App.SECTIONS`, `App.ACTION_ID`,
+`App.NEXUS_DEFINITIONS` (NeXus files that make tab 1 a transfer), `App.ALLOW_NO_FILES` (ELN entries without data)
+and `App.ASSISTANT` / `App._chat_context()` (the chatbot).
 
 ## License
 

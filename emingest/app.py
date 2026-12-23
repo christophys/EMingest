@@ -82,6 +82,32 @@ MANUAL_URL = "https://github.com/christophys/EMingest/blob/main/docs/EMingest_ma
 
 
 class App:
+    # The modules of the kind of data: a subclass (e.g. the Data Assistant of NOMAD_DataAssistant) can replace
+    # them -- also per instance, e.g. when the technique changes -- by objects with the same functions.
+    md = md
+    cv = cv
+    SECTIONS = SECTIONS
+    ACTION_ID = ACTION_ID
+    ASSISTANT = assistant.Assistant    # the chatbot (a subclass can extend it)
+    ALLOW_NO_FILES = False             # True: a data set without files (an ELN entry only) can be uploaded
+    NEXUS_DEFINITIONS = ("NXem",)    # NeXus files of these definitions in tab 1 are a transfer
+    formats = formats
+    elnm = elnm
+
+    @property
+    def ingest(self):
+        from . import ingest
+        return ingest
+
+    def _chat_context(self):
+        """What the chatbot may read and do in the app (:class:`emingest.assistant.Context`)."""
+        return _AppContext(self)
+
+    @property
+    def naming(self):
+        from . import naming
+        return naming
+
     def __init__(self, work_dir=None, server_mode=False, nomad_url="production", token="", elab_url="",
                  in_nomad=False, cookies=None):
         from .browserstore import BrowserStore
@@ -92,7 +118,7 @@ class App:
         self.files_dir = os.path.join(self.work_dir, "files")
         self.out_root = os.path.join(self.work_dir, "out")
         os.makedirs(self.files_dir, exist_ok=True)
-        self.files = {}                       # name -> info (formats.inspect_file + kind_user, source, ready)
+        self.files = {}                       # name -> info (self.formats.inspect_file + kind_user, source, ready)
         self.lock = threading.RLock()
         self._render_lock = threading.RLock()          # see _render_table
         self._busy = False
@@ -179,7 +205,7 @@ class App:
         self.source.on_folder.append(self._tree_folder)
         self.source.on_connect.append(lambda _ds: self._connected())
         rows = [self.source.box]
-        exts = ", ".join(formats.supported_extensions())
+        exts = ", ".join(self.formats.supported_extensions())
         rows.append(W.HTML(f"<small>Any number of files, of any size (transferred in chunks). Other files (notes, "
                            f"PDFs …) are uploaded as they are.</small><details style='font-size:12px;color:#666'>"
                            f"<summary>formats read by rosettasciio / pynxtools-em; Nion Swift exports: .npy + .json of the same "
@@ -188,7 +214,7 @@ class App:
         rows.append(self.w_up_progress)
         self.w_table = W.HTML()
         self.w_sel = W.SelectMultiple(options=[], rows=6, layout=_L(width="420px"))
-        self.w_kind = W.Dropdown(options=formats.KINDS, layout=_L(width="170px"))
+        self.w_kind = W.Dropdown(options=self.formats.KINDS, layout=_L(width="170px"))
         b_kind = W.Button(description="set kind", layout=_L(width="90px"))
         b_kind.on_click(lambda _: self._set_kind())
         b_rm = W.Button(description="remove", icon="trash", layout=_L(width="100px"))
@@ -320,7 +346,7 @@ class App:
         if not f:
             return
         try:
-            info = formats.inspect_file(f["path"])
+            info = self.formats.inspect_file(f["path"])
         except Exception as e:  # noqa: BLE001
             info = {"note": f"inspection failed: {e}", "kind": "other", "format": "?"}
         info.pop("name", None)
@@ -376,8 +402,8 @@ class App:
                 "×".join(str(x) for x in f.get("shape") or []), f"<small>{html.escape(str(f.get('note') or ''))}"
                                                                  f"</small>")) + "</tr>")
         tot = sum(f["size"] for f in fl)
-        conv = sum(1 for f in fl if f["ready"] and cv.convertible(f.get("path") or f["name"])
-                   and not formats.is_sidecar(f["name"]))
+        conv = sum(1 for f in fl if f["ready"] and self.cv.convertible(f.get("path") or f["name"])
+                   and not self.formats.is_sidecar(f["name"]))
         self.w_table.value = (f"<div style='max-height:340px;overflow:auto'><table style='border-collapse:collapse;"
                               f"font-size:13px'><tr>{th}</tr>{''.join(rows)}</table></div><small>{len(fl)} file(s), "
                               f"{_mb(tot)}; {conv} can be converted to NXem</small>")
@@ -414,7 +440,8 @@ class App:
         with self.lock:
             fl = list(self.files.values())
         data = [f for f in fl if not f["name"].lower().endswith(self.SIDE_FILES)]
-        nx = [f for f in data if f.get("format") == "NeXus" and "NXem" in str(f.get("note"))]
+        nx = [f for f in data if f.get("format") == "NeXus" and
+              any(d in str(f.get("note")).split() for d in self.NEXUS_DEFINITIONS)]
         return nx, [f for f in data if f not in nx]
 
     @property
@@ -453,23 +480,23 @@ class App:
             try:
                 with open(f["path"], encoding="utf-8") as fh:
                     d = yaml.safe_load(fh) or {}
-                records.append(elnm.meta_from_archive(d, resolve=self._archive_resolver(f)) if "data" in d
-                               else md.from_eln_data(d))
+                records.append(self.elnm.meta_from_archive(d, resolve=self._archive_resolver(f)) if "data" in d
+                               else self.md.from_eln_data(d))
             except Exception as e:  # noqa: BLE001
                 self.log(f"{f['name']}: {e}")
         for f in nx:
             try:
-                records.append(md.from_nxem(f["path"]))
+                records.append(self.md.from_nxem(f["path"]))
             except Exception as e:  # noqa: BLE001
                 self.log(f"{f['name']}: {e}")
-        merged, conflicts = md.combine(records)
+        merged, conflicts = self.md.combine(records)
         self._conflicts = conflicts
         cur = self.get_meta()
         for (sec, key), v in (getattr(self, "_auto_filled", None) or {}).items():
             if (cur.get(sec) or {}).get(key) == v:          # filled from earlier files, not edited since: again
                 cur[sec][key] = ""
         before = json.dumps(cur, sort_keys=True, default=str)
-        cur = md.merge(cur, merged)
+        cur = self.md.merge(cur, merged)
         self._auto_filled = {(sec, k): v for sec in ("entry", "project", "sample", "instrument")
                              for k, v in (cur.get(sec) or {}).items()
                              if v not in (None, "") and v != (json.loads(before).get(sec) or {}).get(k)}
@@ -483,7 +510,7 @@ class App:
                                                                          if any(u.values())]))
 
     def conflict_labels(self):
-        lab = {(f[0], f[1]): f[2] for f in md.FIELDS}
+        lab = {(f[0], f[1]): f[2] for f in self.md.FIELDS}
         return [lab.get(c, f"{c[0]} {c[1]}") for c in getattr(self, "_conflicts", None) or []]
 
     def _set_transfer(self, on):
@@ -515,19 +542,19 @@ class App:
     def _apply_file_hints(self):
         with self.lock:
             infos = [f for f in self.files.values() if f["ready"]]
-        hints = md.from_file_hints(infos)
+        hints = self.md.from_file_hints(infos)
         n = sum(len(v) for v in hints.values())
         cur = self.get_meta()
         for f in infos:                         # NXem files (e.g. written by tem-provenance): their metadata
             if f.get("format") == "NeXus" and "NXem" in str(f.get("note")):
                 try:
-                    nx = md.from_nxem(f["path"])
+                    nx = self.md.from_nxem(f["path"])
                 except Exception as e:  # noqa: BLE001
                     self.log(f"{f['name']}: {e}")
                     continue
-                cur = md.merge(cur, nx)
+                cur = self.md.merge(cur, nx)
                 n += sum(1 for sec in ("entry", "sample", "instrument") for v in nx[sec].values() if v)
-        self.set_meta(md.merge(cur, hints))
+        self.set_meta(self.md.merge(cur, hints))
         self.log(f"{n} value(s) from the files put into empty fields of tab 2" if n else
                  "no acquisition metadata found in the files")
 
@@ -548,9 +575,9 @@ class App:
     def _meta_tab(self):
         self.mw = {}
         blocks = []
-        for sec, title in SECTIONS:
+        for sec, title in self.SECTIONS:
             rows = [W.HTML(f"<b style='font-size:14px'>{title}</b>")]
-            for s, key, label, level, typ, helptext in md.FIELDS:
+            for s, key, label, level, typ, helptext in self.md.FIELDS:
                 if s != sec:
                     continue
                 w = self._field_widget(s, key, typ)
@@ -561,7 +588,7 @@ class App:
                                            layout=_L(width="330px"))]))
             blocks.append(W.VBox(rows, layout=_L(margin="0 0 8px 0")))
         self.w_tags = W.Text(placeholder="comma-separated", layout=_L(width="330px"))
-        blocks.insert(2, W.HBox([W.HTML(f"{MARK[md.OPTIONAL]} Tags", layout=_L(width="170px")), self.w_tags]))
+        blocks.insert(2, W.HBox([W.HTML(f"{MARK[self.md.OPTIONAL]} Tags", layout=_L(width="170px")), self.w_tags]))
         # users: the authors of the results block (tab 4), shared by the dashboards
         self.w_users = self.target.authors.w_rows
         users = W.HTML("<b style='font-size:14px'>Users</b> <small>(NXem /ENTRY/userID: name, affiliation, ORCID, "
@@ -569,14 +596,14 @@ class App:
         # rich text
         self.rte = {}
         rich = []
-        for sec, key, label in md.HTML_FIELDS:
+        for sec, key, label in self.md.HTML_FIELDS:
             ph = ("What was measured and why; conditions, procedure, observations, problems ..." if key ==
                   "experiment_description" else "Origin, synthesis / growth, preparation (FIB, ion milling, "
                                                 "crushing ...), storage, earlier measurements ...")
             w = richtext.RichTextEditor(placeholder=ph, height="150px", width="1000px")
             w.observe(lambda _ch: self._refresh_check(), names="value")
             self.rte[(sec, key)] = w
-            rich += [W.HTML(f"<b style='font-size:14px'>{html.escape(label)}</b>{MARK[md.RECOMMENDED]}"
+            rich += [W.HTML(f"<b style='font-size:14px'>{html.escape(label)}</b>{MARK[self.md.RECOMMENDED]}"
                             if key == "experiment_description" else f"<b style='font-size:14px'>"
                                                                        f"{html.escape(label)}</b>"), w]
         # reuse metadata of an earlier data set
@@ -587,7 +614,7 @@ class App:
         self.w_meta_overwrite = W.Checkbox(value=False, description="overwrite filled fields", indent=False,
                                      layout=_L(width="auto"))
         self.w_check = W.HTML()
-        legend = W.HTML(f"<small>{MARK[md.REQUIRED]} required and {MARK[md.RECOMMENDED]} recommended by the NXem "
+        legend = W.HTML(f"<small>{MARK[self.md.REQUIRED]} required and {MARK[self.md.RECOMMENDED]} recommended by the NXem "
                         f"application definition (pynxtools); the description and the sample history (rich text) "
                         f"go to the NOMAD ELN entry, as plain text also into NXem.</small>")
         exp, proj, tags, sample, instr = blocks
@@ -668,7 +695,7 @@ class App:
             self.w_tpl_sel.value = select
 
     def _apply_template_meta(self, new, what):
-        self.set_meta(md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
+        self.set_meta(self.md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
         self._tpl_msg(f"metadata taken from {what}" + ("" if self.w_meta_overwrite.value else
                                                        " (filled fields kept)"))
 
@@ -781,7 +808,7 @@ class App:
         return self.target.authors.link_all()
 
     def get_meta(self):
-        m = md.empty()
+        m = self.md.empty()
         for (sec, key), w in self.mw.items():
             v = w.value
             if isinstance(v, str):
@@ -829,7 +856,7 @@ class App:
         if not hasattr(self, "w_check") or not hasattr(self, "_user_rows"):
             return
         try:
-            req, rec = md.check(self.get_meta())
+            req, rec = self.md.check(self.get_meta())
         except Exception as e:  # noqa: BLE001
             self.w_check.value = _ok(f"check failed: {e}", False)
             return
@@ -855,19 +882,19 @@ class App:
         try:
             with open(self.files[n]["path"], encoding="utf-8") as f:
                 d = yaml.safe_load(f) or {}
-            new = elnm.meta_from_archive(d, resolve=self._archive_resolver(self.files[n])) if "data" in d \
-                else md.from_eln_data(d)
+            new = self.elnm.meta_from_archive(d, resolve=self._archive_resolver(self.files[n])) if "data" in d \
+                else self.md.from_eln_data(d)
         except Exception as e:  # noqa: BLE001
             self.log(f"cannot read {n}: {e}")
             return
-        self.set_meta(md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
+        self.set_meta(self.md.merge(self.get_meta(), new, overwrite=self.w_meta_overwrite.value))
         self.log(f"metadata taken from {n}")
 
     def _archive_resolver(self, fi):
         """resolve(reference) -> archive dict of a sample / instrument entry referenced by an ELN archive: a file of
         tab 1 with that name, else the file in the NOMAD project (same upload) or the entry of another upload."""
         def resolve(ref):
-            path = elnm._ref_path(ref)
+            path = self.elnm._ref_path(ref)
             bn = os.path.basename(path) if path else ""
             with self.lock:
                 loc = self.files.get(bn)
@@ -1173,7 +1200,7 @@ class App:
 
     def _session_files(self):
         """Files of the acquisition folder of the session read last -> tab 1 (time-window check)."""
-        from . import ingest
+        ingest = self.ingest
         from . import tem_session as ts
         s = (self.elab_result or {}).get("session")
         if not s:
@@ -1202,7 +1229,7 @@ class App:
                                (f"; {n_out} acquired outside the session time (marked)" if n_out else ""))
 
     def _batch(self, dry_run=False):
-        from . import ingest
+        ingest = self.ingest
         from . import tem_session as ts
         if self._busy:
             return
@@ -1284,14 +1311,14 @@ class App:
         new = self.elab_result["meta"]
         cur = self.get_meta()
         if not self.w_el_overwrite.value:      # append the elabFTW text to a description that is already there
-            for sec, key, _l in md.HTML_FIELDS:
+            for sec, key, _l in self.md.HTML_FIELDS:
                 a, b = cur[sec].get(key) or "", new.get(sec, {}).get(key) or ""
                 if a and b and b not in a:
                     new = dict(new)
                     new[sec] = dict(new[sec])
                     new[sec][key] = a + b
                     cur[sec][key] = ""
-        self.set_meta(md.merge(cur, new, overwrite=self.w_el_overwrite.value))
+        self.set_meta(self.md.merge(cur, new, overwrite=self.w_el_overwrite.value))
         self.log("metadata of elabFTW put into tab 2 (" + ("overwriting" if self.w_el_overwrite.value
                                                             else "only empty fields") + ")")
         self.tabs.selected_index = 1
@@ -1372,7 +1399,7 @@ class App:
         acc = W.Accordion(children=[settings])
         acc.set_title(0, "Settings: language model and knowledge base")
         acc.selected_index = None
-        self.chat = assistant.Assistant(_AppContext(self), llm=None, kb=assistant.KnowledgeBase.load(log=self.log),
+        self.chat = self.ASSISTANT(self._chat_context(), llm=None, kb=assistant.KnowledgeBase.load(log=self.log),
                                         log=self.log)
         self._chat_msgs = []
         self._chat_started = False
@@ -1678,7 +1705,7 @@ class App:
     # ------------------------------------------------------------------ preparing and pushing
     def naming_codes(self):
         """Codes of the file naming convention: the fields of tab 4, else suggestions from the metadata."""
-        from . import naming
+        naming = self.naming
         meta = self.get_meta()
         c = naming.default_codes(meta, self._kb_naming())
         c.update({k: naming.clean(w.value) for k, w in self.w_nc.items() if naming.clean(w.value)})
@@ -1690,7 +1717,7 @@ class App:
 
     def naming_plan(self, meta=None):
         """[(rows of emingest.naming.plan), folder name] for the files of tab 1 (empty if the convention is off)."""
-        from . import ingest, naming
+        ingest, naming = self.ingest, self.naming
         meta = meta or self.get_meta()
         if not self.w_naming.value:
             return [], ""
@@ -1704,7 +1731,7 @@ class App:
         return rows, naming.folder_name(meta, codes, self._kb_naming(), rows)
 
     def preview_names(self):
-        from . import naming
+        naming = self.naming
         try:
             rows, fold = self.naming_plan()
         except Exception as e:  # noqa: BLE001
@@ -1732,10 +1759,10 @@ class App:
         alias = meta["entry"].get("experiment_alias") or meta["sample"].get("name") or time.strftime("%Y%m%d_%H%M")
         conv = ""
         if self.w_naming.value:
-            from . import naming
+            naming = self.naming
             conv = self.naming_plan(meta)[1]
         name = safe_name(self.w_name.value or conv or alias)
-        folder = formats.safe_folder(self.w_folder.value.strip().strip("/")) or (
+        folder = self.formats.safe_folder(self.w_folder.value.strip().strip("/")) or (
             f"{naming.TOP_FOLDER}/{conv}" if conv else f"tem/{safe_name(alias)}")
         if ".." in folder.split("/"):
             raise ValueError("invalid folder")
@@ -1750,11 +1777,11 @@ class App:
         self.wait_inspected()
         with self.lock:
             fl = list(self.files.values())
-        if not fl:
+        if not fl and not self.ALLOW_NO_FILES:
             raise ValueError("no files: add files in tab 1")
         out = tempfile.mkdtemp(prefix="out_", dir=self.work_dir) if self.server_mode or not report else \
             os.path.join(self.out_root, f"{name}_{time.strftime('%Y%m%d_%H%M%S')}")
-        from . import ingest
+        ingest = self.ingest
 
         def cb(i, n, nm):
             if steps is not None and steps.has("convert"):
@@ -1776,7 +1803,7 @@ class App:
             files = [dict(f, nomad_path=in_nomad[f["name"]]) if f["name"] in in_nomad else f for f in files]
         rename, readmes = {}, {}
         if self.w_naming.value and not in_nomad:
-            from . import naming
+            naming = self.naming
             rows, _fold = self.naming_plan(meta)
             rename = {r["path"]: r["name"] for r in rows}
             if self.w_readme.value:
@@ -1786,7 +1813,7 @@ class App:
                                   callback=cb, originals=orig, stop=self._stop_req.is_set, rename=rename,
                                   readmes=readmes)
         if ds["workflow"]:
-            self.w_result.value = self._results_html(ds["results"]) + elnm.preview_svg(ds["workflow"])
+            self.w_result.value = self._results_html(ds["results"]) + self.elnm.preview_svg(ds["workflow"])
         if report:
             self.w_push_status.value = _ok(f"✔ written into {out}")
         return ds
@@ -1794,7 +1821,7 @@ class App:
     def _readmes(self, meta, rows, folder, orig):
         """README.md of the data-set folder and of its folder of original data -- only where NOMAD has none yet
         (an existing README is never overwritten)."""
-        from . import naming
+        naming = self.naming
         uid = self.target.upload_id if self.out else None
         out = {}
         gen = f"EMingest {__version__}"
@@ -1818,7 +1845,7 @@ class App:
         if not self.out:
             return out
         sid = str((meta.get("sample") or {}).get("identifier_sample") or "").strip()
-        iid = elnm.instrument_lab_id(meta.get("instrument") or {})
+        iid = self.elnm.instrument_lab_id(meta.get("instrument") or {})
         try:
             if sid:
                 r = self.out.find_entity(sid, ["TEMSample", "ELNSample", "CompositeSystem"])
@@ -1872,7 +1899,7 @@ class App:
         if not t.signed_in:
             raise ValueError("not signed in to the NOMAD of the results: " + ("connect to it in tab 4" if t.other else
                                                                                "NOMAD login or API token in tab 1"))
-        req, _rec = md.check(self.get_meta())
+        req, _rec = self.md.check(self.get_meta())
         if self.w_conv.value == "none" and self.is_transfer:      # conflicting fields of a transfer stay empty
             req = [r for r in req if r not in self.conflict_labels()]
         if req and not self.w_force.value:
@@ -1886,6 +1913,9 @@ class App:
         if uid == NEW and pan.limit is not None and pan.n_open >= pan.limit:
             raise ValueError("the maximum number of open NOMAD projects is reached: choose an existing project")
         conv = self.w_conv.value
+        with self.lock:
+            if self.ALLOW_NO_FILES and not self.files:     # only an ELN entry: nothing to convert
+                conv = "none"
         if conv == "action" and t.other and pan.w_inst.value != "__this__":
             raise ValueError("the conversion on a NOMAD worker runs only in the NOMAD of this dashboard: choose "
                              "'here, before uploading' for another NOMAD")
@@ -2012,7 +2042,7 @@ class App:
         t.remember(folder=p["folder"], base=p["name"])   # folder, base name, codes, authors: next time
         self._list_uploads()
         if conv == "action":
-            from . import ingest
+            ingest = self.ingest
             data = ingest.action_input(p, uid, self.w_max_gb.value)
             self._retry = {"upload_id": uid, "data": data, "folder": p["folder"],
                            "in_nomad": dict(p.get("data_map") or {})}
@@ -2023,7 +2053,7 @@ class App:
         sp = self.steps
         sp.begin("action", "starting")
         try:
-            iid = self.out.start_action(ACTION_ID, data)
+            iid = self.out.start_action(self.ACTION_ID, data)
         except NomadError as e:
             sp.fail("action", f"not started: {e}"[:200])
             self.w_result.value = _ok(f"the conversion action could not be started ({e}); the files are in "
