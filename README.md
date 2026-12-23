@@ -288,6 +288,14 @@ connection made with an API token of that Oasis in tab 4, and the project there,
 metadata taken from the files. A token typed into the chat is recognised, hidden and not kept (it is never sent to
 the language model); the help explains where tokens belong.
 
+**Without a language model** the chatbot does most of its work: the questions with one-click suggestions, and the
+free answers that `emingest/rules.py` reads (dates and times, microscope with vendor / model / kV / room,
+formulas and "film on substrate" with the physical form, preparation date and thickness, people with ORCID, e-mail
+and role), typical specimens from the knowledge base, the help on tokens, logging in, projects and transfers, and
+both kinds of transfer. A language model, if one is set, is asked only for long answers or what the rules left
+open (materials named in words, long lab-book text, open questions, unusual wording); the rules' dates, numbers,
+ORCID and formulas take precedence. The manual has a table of both.
+
 ### Transferring data sets between Oases
 
 When tab 1 holds only NXem files (with their `eln_data.yaml`, ELN archive or README, if any), EMingest takes
@@ -296,6 +304,15 @@ data set first, then the NXem files), and sets tab 4 to **another NOMAD** and **
 copied as they are into the data-set folder of the other Oasis (no `original_data` folder), with a new ELN entry
 (and README) from the metadata as they are now, so they can be updated on the way. Adding other data files undoes
 the transfer setting, unless it was changed by hand.
+
+If the files (or their data sets) **disagree** on a field, for example two different samples, the field is not
+filled in, not required and not written into the new ELN entry: each file keeps its own value. Tab 4 and the
+chatbot name these fields.
+
+A **whole project** is transferred with *Transfer the project* in tab 4 (or the chatbot): every file of the project
+of tab 1, with its folder, byte for byte (NeXus files, ELN entries, eln_data.yaml, README files), into a new or
+existing project of the other Oasis, which processes them again (`emingest/transfer.py`; in parts of at most 5 GB).
+References of ELN entries to entries of other projects still point to the first Oasis.
 
 **Language model:** any OpenAI-compatible chat-completions endpoint; by default the HU LLM
 (`https://llm3-compute.cms.hu-berlin.de/v1/chat/completions`, model `llm3`, temperature 0.1). Endpoint, API key,
