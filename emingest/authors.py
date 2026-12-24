@@ -5,7 +5,9 @@
 Part of the results block (:mod:`emingest.target`).  Each row can be linked to a user of the NOMAD the results go
 to (button with the person icon); linked users can be made co-authors of the NOMAD project.  Authors entered once
 are remembered in the browser (:mod:`emingest.browserstore`, key ``authors``) and offered again: type the
-beginning of a name and choose it, the other fields are filled in.
+beginning of a name and choose it, the other fields are filled in.  The first of them (the main author of the last
+upload in this browser) is the default author of a new data set; the signed-in NOMAD user is the default only where
+nothing is remembered.
 """
 from __future__ import annotations
 
@@ -33,6 +35,8 @@ class AuthorList:
         self.store = store
         self.on_change = on_change or (lambda: None)
         self.rows = []
+        self._auto = None          # how the only row was filled by default: "stored" / "me" (None: by the user)
+        self._filling = False
         self.w_rows = W.VBox([])
         b_add = W.Button(description="add author", icon="user-plus", layout=W.Layout(width="130px"))
         b_add.on_click(lambda _: self.add({}))
@@ -40,8 +44,9 @@ class AuthorList:
         self.box = W.VBox([W.HTML(f"<b>{html.escape(title)}</b> <small>{html.escape(note)}</small>"), self.w_rows,
                            W.HBox([b_add, self.w_note])])
         self.add({})
+        self.fill_remembered()                 # cookies passed with the page request: there already
         if store is not None:
-            store.on_load.append(lambda _s: self._suggest())
+            store.on_load.append(lambda _s: (self._suggest(), self.fill_remembered()))
 
     # ------------------------------------------------------------------ remembered authors
     def known(self):
@@ -86,7 +91,7 @@ class AuthorList:
         entry = {"row": row, "w": ws, "link": w_link, "pick": w_pick,
                  "extra": {k: str(u[k]) for k in KEEP if u.get(k)}}
         for w in ws.values():
-            w.observe(lambda _ch: self.on_change(), names="value")
+            w.observe(lambda _ch: self._changed(), names="value")
         ws["name"].observe(lambda ch: self._known_name(entry, ch["new"]), names="value")
         ws["orcid"].observe(lambda ch: self._check_orcid(entry), names="value")
         self.rows.append(entry)
@@ -102,6 +107,49 @@ class AuthorList:
         w_pick.observe(lambda ch: self._pick(entry, ch["new"]), names="value")
         self.w_rows.children = [e["row"] for e in self.rows]
         return entry
+
+    def _changed(self):
+        if not self._filling:
+            self._auto = None
+        self.on_change()
+
+    def _only_row(self):
+        """The single row if it is empty or was filled by default, else None."""
+        if len(self.rows) != 1:
+            return None
+        r = self.rows[0]
+        empty = not any((w.value or "").strip() for w in r["w"].values())
+        return r if empty or self._auto else None
+
+    def _fill(self, r, u, how, replace=False):
+        self._filling = True
+        try:
+            for k, w in r["w"].items():
+                v = str(u.get(k) or "")
+                if v and (replace or not (w.value or "").strip()):
+                    w.value = v
+                elif replace and k != "name":
+                    w.value = ""
+        finally:
+            self._filling = False
+        self._auto = how
+        self.on_change()
+
+    def fill_remembered(self):
+        """The main author remembered in this browser (the first one of the last upload) as the default author."""
+        known = self.known()
+        r = self._only_row()
+        if not known or r is None or self._auto == "stored":
+            return
+        a = known[0]
+        cur = (r["w"]["name"].value or "").strip()
+        if cur and cur.lower() == a["name"].lower():          # the signed-in user: keep the link, add the rest
+            self._fill(r, a, "stored")
+            return
+        if cur:                                                # another signed-in user: the remembered one wins
+            r["extra"].pop("nomad_user_id", None)
+        self._fill(r, a, "stored", replace=True)
+        self.show_link(r)
 
     def _known_name(self, entry, name):
         a = next((x for x in self.known() if x["name"] == name), None)
@@ -129,24 +177,27 @@ class AuthorList:
         return out
 
     def set_users(self, users):
+        self._auto = None
         self.rows = []
         for u in users or [{}]:
             self.add(u)
         self.w_rows.children = [e["row"] for e in self.rows]
 
     def fill_me(self, me):
-        """The signed-in NOMAD user as the first author, if no author is entered yet."""
-        name = (me or {}).get("name") or (me or {}).get("username") or ""
-        if len(self.rows) == 1 and not any(w.value for w in self.rows[0]["w"].values()) and name:
-            r = self.rows[0]
-            r["w"]["name"].value = str(name)
-            if me.get("affiliation") and not r["w"]["affiliation"].value:
-                r["w"]["affiliation"].value = str(me["affiliation"])
-            if me.get("email") and not r["w"]["email"].value:
-                r["w"]["email"].value = str(me["email"])
-            if me.get("user_id"):
-                r["extra"]["nomad_user_id"] = str(me["user_id"])
-                self.show_link(r)
+        """The signed-in NOMAD user as the first author, if no author is entered (or remembered) yet; if the
+        remembered main author is that user, the row is linked to the account."""
+        name = str((me or {}).get("name") or (me or {}).get("username") or "")
+        r = self._only_row()
+        if not name or r is None:
+            return
+        cur = (r["w"]["name"].value or "").strip()
+        if cur and cur.lower() != name.lower():               # another (remembered) author: left as it is
+            return
+        if not cur:
+            self._fill(r, {"name": name, "affiliation": me.get("affiliation"), "email": me.get("email")}, "me")
+        if me.get("user_id"):
+            r["extra"]["nomad_user_id"] = str(me["user_id"])
+            self.show_link(r)
 
     # ------------------------------------------------------------------ NOMAD users
     def show_link(self, entry, note=""):

@@ -381,3 +381,32 @@ def test_step_progress_fraction():
     assert abs(sp.fraction() - 0.625) < 1e-9 and "step 2 of 2" in sp.html() and "half" in sp.html()
     sp.fail(detail="boom")
     assert "failed" in sp.html() and "boom" in sp.html()
+
+
+def test_remembered_main_author_is_default():
+    """The main author of the last upload (remembered in the browser) is the default author; the signed-in NOMAD
+    user only where nothing is remembered; the same person is linked to the account."""
+    from emingest.authors import AuthorList
+    from emingest.browserstore import BrowserStore
+    ada = {"name": "Ada Lovelace", "affiliation": "HU Berlin", "orcid": "0000-0002-1825-0097", "role": "operator"}
+    st = BrowserStore()
+    st.values["authors"] = [ada, {"name": "Grace Hopper"}]
+    al = AuthorList(store=st)                                    # cookies of the page request
+    assert al.users() == [ada]
+    al.fill_me({"name": "Ada Lovelace", "user_id": "u-ada"})     # signed in as the same person: linked
+    assert al.users()[0]["nomad_user_id"] == "u-ada" and al.users()[0]["orcid"] == ada["orcid"]
+    al.fill_me({"name": "Somebody Else", "user_id": "u-x"})      # another account: the remembered author stays
+    assert al.users()[0]["name"] == "Ada Lovelace"
+
+    st2 = BrowserStore()
+    al2 = AuthorList(store=st2)
+    al2.fill_me({"name": "Me Myself", "user_id": "u0", "affiliation": "FU"})
+    assert al2.users()[0]["name"] == "Me Myself"
+    st2._loaded({"new": {"authors": [ada]}})                     # cookies read later in the browser
+    assert al2.users()[0]["name"] == "Ada Lovelace" and "nomad_user_id" not in al2.users()[0]
+
+    st3 = BrowserStore()
+    al3 = AuthorList(store=st3)
+    al3.rows[0]["w"]["name"].value = "Typed By Hand"            # entered by the user: never replaced
+    st3._loaded({"new": {"authors": [ada]}})
+    assert al3.users()[0]["name"] == "Typed By Hand"
